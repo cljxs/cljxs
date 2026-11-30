@@ -625,6 +625,13 @@ function roundsHtml(d) {
       <div class="k" style="margin-top:8px">Round 2 - cross-examination: one question each</div>${each(d.questions, questionHtml)}
       <div class="k" style="margin-top:8px">Round 3 - answers and the final vote</div>${each(d.final, voteHtml)}`;
 }
+function followHtml(f) {
+  if (!f) return '';
+  const names = {bull: 'Bull', bear: 'Bear', risk: 'Risk manager'};
+  const day = new Date(f.due + 'T12:00:00').toLocaleDateString(undefined, {weekday: 'short', month: 'short', day: 'numeric'});
+  const waits = Object.entries(f.waiting || {}).map(([r, w]) => `<div class="why">&middot; <b>${names[r] || esc(r)}</b> waits for: ${esc(w)}</div>`).join('');
+  return `<div class="why"><b>Looks again ${esc(day)}</b> <span class="muted">- ${esc(f.why)}, or sooner on big news or a new report</span></div>${waits}`;
+}
 function drawBook() {
   const el = $('book');
   const back = '<button class="btn sm" id="book-back">&larr; Back to Warren</button>';
@@ -639,17 +646,17 @@ function drawBook() {
       <div class="top"><span><b>${esc(p.symbol)}</b> ${p.decision ? dpill(p.decision) : ''} <span class="muted">${p.weight}% of the book${p.over_limit ? ' - over the 20% limit, not added to' : ''}</span></span>
       <span class="num">${usd(p.value)} <span class="${p.gain < 0 ? 'red' : 'green'}">${signed(p.gain)} (${p.gain_pct}%)</span></span></div>
       <div class="why">${Number(p.shares).toFixed(4)} shares at ${p.price ? usd(p.price) : '-'} &middot; cost ${usd(p.cost)} &middot; ${esc(p.from || '')}${p.checked ? ` &middot; Warren checked ${esc(p.checked)}` : ''}</div>
-      ${linesHtml(p.lines)}</div>`).join('') || '<div class="muted">No stocks - all cash.</div>';
+      ${linesHtml(p.lines)}${followHtml(p.follow_up)}</div>`).join('') || '<div class="muted">No stocks - all cash.</div>';
   const watch = (B.watchlist || []).map(w => `<div class="bookrow">
-      <div class="top"><span><b>${esc(w.symbol)}</b> ${w.decision ? dpill(w.decision) : ''} <span class="muted">${w.by === 'ideas' ? 'found by its weekly search' : 'added by you'}${w.held ? ' &middot; held' : ''}</span></span>
+      <div class="top"><span><b>${esc(w.symbol)}</b> ${w.decision ? dpill(w.decision) : ''} <span class="muted">${w.by === 'ideas' ? 'found by its own search' : 'added by you'}${w.held ? ' &middot; held' : ''}</span></span>
       <button class="btn sm" data-unwatch="${esc(w.symbol)}">Remove</button></div>
-      ${w.why ? `<div class="why">${esc(w.why)}</div>` : ''}${linesHtml(w.lines)}</div>`).join('') || '<div class="muted">Nothing on the watchlist yet.</div>';
+      ${w.why ? `<div class="why">${esc(w.why)}</div>` : ''}${linesHtml(w.lines)}${followHtml(w.follow_up)}</div>`).join('') || '<div class="muted">Nothing on the watchlist yet.</div>';
   const trades = (B.trades || []).map(x => `<tr><td>${when(x.utc)}</td><td><b>${esc(x.symbol)}</b></td>
       <td><span class="pill ${x.side === 'buy' ? 'G' : 'R'}">${x.side}</span></td><td class="num">${Number(x.shares).toFixed(4)} @ ${usd(x.price)}</td>
       <td class="num">${usd(x.notional)}${x.gain !== undefined ? `<div class="${x.gain < 0 ? 'red' : 'green'}">${signed(x.gain)}</div>` : ''}</td></tr>`).join('');
   const debates = (B.decisions || []).map(d => `<details class="debate"><summary><b>${esc(d.symbol)}</b>
       <span class="pill ${d.outcome === 'buy' ? 'G' : d.outcome === 'sell' ? 'R' : 'Y'}">${esc(d.outcome)}</span>
-      <span class="muted">${when(d.utc)} &middot; ${d.kind === 'idea' ? 'new idea' : 'news'} &middot; ${esc(d.result)}</span></summary>
+      <span class="muted">${when(d.utc)} &middot; ${d.kind === 'idea' ? 'new idea' : d.kind === 'follow-up' ? 'follow-up' : 'news'} &middot; ${esc(d.result)}</span></summary>
       <div class="why"><b>What happened:</b> ${esc(d.event)}</div>
       <div class="why"><b>Warren's check:</b> ${esc(d.check.decision || '-')} &middot; ${esc(d.check.how)}</div>
       ${linesHtml(d.lines)}
@@ -667,13 +674,13 @@ function drawBook() {
       ${B.last ? `<div class="foot">Last run ${when(B.last.run_utc)}: ${B.last.meetings} meeting(s), ${B.last.trades} trade(s)${(B.last.notes || []).length ? ' &middot; ' + B.last.notes.map(esc).join(' &middot; ') : ''}</div>` : ''}
     </div>
     <div class="card"><h2>What it holds</h2>${pos}</div>
-    <div class="card"><h2>Watchlist</h2><div class="why">Stocks it may buy. You add them here; its weekly search adds its own. Warren checks each before any buy.</div>
+    <div class="card"><h2>Watchlist</h2><div class="why">Stocks it may buy. You add them here; its own search adds more on Sundays and Wednesdays. Warren checks each before any buy. When the panel passes on a stock it sets a day to look again, and notes what it is waiting for.</div>
       <div class="row2" style="margin-top:8px"><input id="w-sym" placeholder="Ticker" maxlength="10" autocapitalize="characters"><input id="w-why" placeholder="Why (optional)" maxlength="300"></div>
       <button class="btn sm" id="w-add" style="margin-top:8px">Add to watchlist</button><div id="w-msg" class="why"></div>
       <div style="margin-top:10px">${watch}</div></div>
     <div class="card"><h2>Panel meetings</h2>${debates}</div>
     <div class="card"><h2>Trades</h2>${trades ? `<table><tr><th>When</th><th>Stock</th><th></th><th>Shares</th><th>Amount</th></tr>${trades}</table>` : '<div class="muted">No trades yet.</div>'}</div>
-    <div class="card"><h2>Weekly idea search</h2>${ideas || '<div class="muted">Not run yet - Sundays.</div>'}</div>`;
+    <div class="card"><h2>Idea search</h2>${ideas || '<div class="muted">Not run yet - Sundays and Wednesdays, 6:40 PM Eastern.</div>'}</div>`;
   $('book-back').onclick = () => closeBook();
   $('w-add').onclick = () => watchBook('add', $('w-sym').value, $('w-why').value);
   document.querySelectorAll('[data-unwatch]').forEach(b => b.onclick = () => watchBook('remove', b.dataset.unwatch));

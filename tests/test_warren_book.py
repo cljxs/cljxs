@@ -380,6 +380,97 @@ class ARefusedAnswerGetsOneMoreTry(Base):
                                            "bull")[1], '"to" must name one of the other two members, not "Bull"')
 
 
+class ItLooksAgain(Base):
+    """The owner (2026-11-30): "if it finds a stock it likes but isn't ready
+    to buy just yet can it communicate to itself to check up on that same
+    stock in the near future?" Before this a passed-on stock was looked at
+    again only if big news came - a quiet Wait sat there for good."""
+
+    WAIT = {"vote": "hold", "line": "none", "confidence": 3, "why": GOOD,
+            "waiting_for": "a quarter where gas volumes stop falling", "look_again_days": 21}
+
+    def first_meeting(self, **kw):
+        self.check(when=NOW)
+        self.alert()
+        ask = votes(**dict(dict(bull="hold", bear="hold", risk="hold", bull2=self.WAIT), **kw))
+        self.tick(ask)
+        return self.decisions()[-1]
+
+    def tick_at(self, when, ask=None):
+        ask = ask or votes(bull="hold", bear="hold", risk="hold")
+        st = self.b.tick(when, ask=ask, news=lambda *a, **k: {}, new_report=lambda c: False,
+                         price_fn=lambda syms: {s: {"price": PRICES[s]} for s in syms if s in PRICES},
+                         build=self.build, get=fake_get)
+        return st, ask
+
+    def test_a_meeting_without_a_trade_sets_a_day_and_notes_what_it_waits_for(self):
+        d = self.first_meeting(bear2=dict(self.WAIT, look_again_days=10, waiting_for="the dividend is covered again"))
+        f = self.b.load_book()["followups"]["KMI"]
+        self.assertEqual((f["due"], f["why"]), ("2026-12-04", "10 days on, the soonest a member asked for"))
+        self.assertEqual(f["waiting"], {"bull": "a quarter where gas volumes stop falling",
+                                        "bear": "the dividend is covered again"})
+        self.assertEqual(d["follow_up"], f)
+        self.assertIn('"look_again_days": 7 to 42', self.b.panel_question("bull", "KMI", "", {"buy": "", "sell": []}, "",
+                                                                          None, 3, {}, {}))
+
+    def test_no_day_named_means_two_weeks(self):
+        self.first_meeting(bull2="hold")
+        f = self.b.load_book()["followups"]["KMI"]
+        self.assertEqual((f["due"], f["waiting"]), ("2026-12-08", {}))
+
+    def test_days_are_kept_in_bounds_and_a_figure_in_the_note_is_dropped(self):
+        self.first_meeting(bull2=dict(self.WAIT, look_again_days=90, waiting_for="the price falls to $20"))
+        f = self.b.load_book()["followups"]["KMI"]
+        self.assertEqual((f["due"], f["waiting"]), ("2027-01-05", {}))
+
+    def test_its_next_earnings_report_comes_first(self):
+        ev = {"bull": "WHAT ANALYSTS EXPECT:\n  - next earnings report: Dec 03, 2026"}
+        f = self.b.follow_up("KMI", {"bull": {"look_again_days": 30}}, ev, NOW, "x")
+        self.assertEqual((f["due"], f["why"]), ("2026-12-04", "the day after its earnings report on Dec 3"))
+        self.assertIsNone(self.b.earnings_day({"bull": "next earnings report: no date given yet"}))
+
+    def test_on_the_day_the_panel_meets_again_and_reads_its_own_notes(self):
+        self.first_meeting()
+        st, ask = self.tick_at(NOW + timedelta(days=20))
+        self.assertEqual(st["meetings"], 0)                             # not yet
+        st, ask = self.tick_at(NOW + timedelta(days=21))
+        self.assertEqual(st["meetings"], 1)
+        d = self.decisions()[-1]
+        self.assertEqual(d["kind"], "follow-up")
+        self.assertIn("Bull: a quarter where gas volumes stop falling", ask.asked[0])
+        self.assertIn("It meets again now: the day the panel set for it (21 days on", ask.asked[0])
+        self.assertEqual(self.b.load_book()["followups"]["KMI"]["due"], "2026-12-29")   # and sets the next one
+
+    def test_a_new_report_brings_it_forward(self):
+        self.first_meeting()
+        c = self.check(when=NOW + timedelta(days=3))
+        c["recheck"] = True
+        self.W.save(c)
+        st, ask = self.tick_at(NOW + timedelta(days=4))
+        self.assertEqual(st["meetings"], 1)
+        self.assertIn("Warren re-checked it on a new quarterly or annual report", ask.asked[0])
+
+    def test_a_trade_ends_it_and_so_does_letting_it_go(self):
+        self.first_meeting()
+        self.W.write_json(self.W.HOLDINGS, {"holdings": [{"symbol": "TSLA", "amount": 0.5, "avg_price": 400.0}]})
+        self.b.add_watch("HIMS", "", "you", NOW)
+        book = self.b.load_book()
+        book["followups"]["HIMS"] = {"due": "2026-12-01", "why": "x", "set_utc": "2026-11-24T15:00:00+00:00",
+                                     "decision": "y", "waiting": {}}
+        self.W.write_json(self.b.BOOK, book)
+        self.b.remove_watch("HIMS")
+        self.assertNotIn("HIMS", self.b.load_book()["followups"])
+        self.check()
+        self.alert(aid="beef0007")
+        self.tick(votes(bull="sell", bear="sell", risk="sell"))
+        self.assertTrue(self.decisions()[-1]["trade"])
+        self.assertNotIn("KMI", self.b.load_book().get("followups", {}))
+
+    def test_the_search_runs_sundays_and_wednesdays(self):
+        timer = (ROOT / "deploy" / "warren-book-ideas.timer").read_text()
+        self.assertIn("OnCalendar=Sun,Wed *-*-* 18:40:00 America/New_York", timer)
+
+
 class EachSeatHasItsOwnEvidence(Base):
     """The owner (2026-11-25): "they ... could use access to some more tools
     for more informed and better debates." Code gathers it, from real

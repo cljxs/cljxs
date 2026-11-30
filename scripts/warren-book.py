@@ -6,7 +6,7 @@ PAPER MONEY ONLY - it never places a real order and touches no account.
 
     warren-book.py tick                the timer after warren-news: news on the book's own stocks, then
                                        the panel on every High or Major headline, then any trade
-    warren-book.py ideas               weekly: Opus looks for new stocks, Warren checks each, the panel meets
+    warren-book.py ideas               Sundays and Wednesdays: Opus looks for new stocks, Warren checks each, the panel meets
     warren-book.py board               everything the Paper book tab draws, as JSON
     warren-book.py check               does the book balance? (exit 1 if not)
     warren-book.py watch add|remove SYM [--why TEXT]
@@ -26,7 +26,7 @@ HIS CHOICES: it starts as a copy of his Warren holdings plus $500 of paper
 cash and then runs on its own (his real trades do not change it); it may buy
 any US stock; at most 20% of the book in one stock; three Sonnets on the
 panel; only a unanimous vote trades (a 2-1 split is a hold); new ideas from
-Warren's checked stocks, a watchlist he adds to, and a weekly search of its
+Warren's checked stocks, a watchlist he adds to, and a twice-weekly search of its
 own; trades on its tab and as a village badge.
 
 WHAT DECIDES WHAT:
@@ -98,7 +98,15 @@ CHECKS_PER_DAY = 3            # fresh Warren checks the book may start a day - e
 CHECK_FRESH_DAYS = 30
 IMPORTANT = 4                 # High (4) and Major (5) headlines call the panel
 ALERT_MAX_AGE_H = 48          # an older alert is not news any more
-IDEAS_PER_WEEK = 3
+IDEAS_PER_SEARCH = 3
+# Looking again (owner, 2026-11-30: "if it finds a stock it likes but isn't
+# ready to buy ... can it communicate to itself to check up on that same
+# stock"). A meeting that ends without a trade leaves a follow-up: what each
+# member is waiting for, and a day to meet again - the soonest a member asks
+# for, kept between these, or the day after its next earnings report when
+# that comes first. A new report Warren re-checks brings it forward.
+LOOK_AGAIN_DAYS = 14
+LOOK_AGAIN_MIN, LOOK_AGAIN_MAX = 7, 42
 PANEL_TIMEOUT = 300
 DECISIONS_KEPT = 300
 HISTORY_KEPT = 1000
@@ -846,7 +854,10 @@ def panel_question(role, sym, rc, lines, event, ev=None, stage=1, r1=None, qs=No
     q += ('Answer with JSON only: {' + ('"replies": "your answer to each question put to you", ' if mine else '')
           + '"answers": "one sentence to each of the other two, starting with their role name", '
           '"vote": "buy", "hold" or "sell", "line": "buy", "sell N" or "none", "confidence": 1 to 5, '
-          '"why": "two or three plain sentences for a beginner"}.')
+          '"why": "two or three plain sentences for a beginner", '
+          '"waiting_for": "if the panel does not trade: the one thing that would change your vote - plain words, no '
+          'numbers", "look_again_days": ' + f'{LOOK_AGAIN_MIN} to {LOOK_AGAIN_MAX} - when the panel should meet on '
+          'this stock again}.')
     return q
 
 
@@ -940,6 +951,17 @@ def vote_or_why(text, allowed, n_sell, answer=(), replies=False):
         if extra:
             return None, _figures_why("replies", extra)
         out["replies"] = r
+    # A note to the panel's next meeting - kept only when code can stand
+    # behind it, and never a reason to refuse the vote.
+    wait = str(d.get("waiting_for") or "").strip()[:300]
+    if wait and not re.search(r"\d", wait):
+        out["waiting_for"] = wait
+    try:
+        days = int(d.get("look_again_days"))
+    except (TypeError, ValueError):
+        days = None
+    if days is not None:
+        out["look_again_days"] = min(max(days, LOOK_AGAIN_MIN), LOOK_AGAIN_MAX)
     return out, ""
 
 
@@ -1059,8 +1081,37 @@ def decide(sym, kind, event, alerts, book, now, ask, build=None, new_report=None
          "check": {"when_utc": check.get("when_utc"), "decision": check.get("decision"), "how": how},
          "lines": lines_of(check), "evidence": ev, "price": price, "round1": r1, "questions": qs, "final": final,
          "outcome": outcome, "note": note, "result": result, "trade": trade}
+    fu = book.setdefault("followups", {})
+    fu.pop(sym, None)
+    if not trade:
+        fu[sym] = follow_up(sym, final, ev, now, did)
+        d["follow_up"] = fu[sym]
     record(d)
     return d, ""
+
+
+def earnings_day(ev):
+    """The next earnings report's date, from the analysts' evidence, or None."""
+    m = re.search(r"next earnings report: ([A-Z][a-z]{2} \d{1,2}, \d{4})", (ev or {}).get("bull") or "")
+    try:
+        return datetime.strptime(m.group(1), "%b %d, %Y").date() if m else None
+    except ValueError:
+        return None
+
+
+def follow_up(sym, final, ev, now, did):
+    """When the panel meets on this stock again, and what it waits for."""
+    today = datetime.strptime(et_time.day(et_time.to_eastern(now)), "%Y-%m-%d").date()
+    asked = [v["look_again_days"] for v in final.values() if v.get("look_again_days")]
+    days = min(asked) if asked else LOOK_AGAIN_DAYS
+    due, why = today + timedelta(days=days), f"{days} days on, the soonest a member asked for"
+    if not asked:
+        why = f"{days} days on (no member named a day)"
+    earn = earnings_day(ev)
+    if earn and today <= earn and earn + timedelta(days=1) < due:
+        due, why = earn + timedelta(days=1), f"the day after its earnings report on {earn.strftime('%b %-d')}"
+    return {"due": due.isoformat(), "why": why, "set_utc": iso(now), "decision": did,
+            "waiting": {r: v["waiting_for"] for r, v in final.items() if v.get("waiting_for")}}
 
 
 # ------------------------------------------------------------------ the run
@@ -1205,10 +1256,51 @@ def tick(now=None, ask=None, news=None, build=None, new_report=None, price_fn=No
         status["meetings"] += 1
         status["trades"] += bool(d["trade"])
         W.write_json(BOOK, book)
+    met = set(by_sym)
+    for sym, f, why_now in due_followups(book, now):
+        if sym in met:
+            continue
+        if count("meetings", now) >= MEETINGS_PER_DAY:
+            status["notes"].append(f"{MEETINGS_PER_DAY} meetings already today - {sym}'s follow-up waits for the next run")
+            continue
+        d, why = decide(sym, "follow-up", follow_up_event(sym, f, why_now), [], book, now, ask or panel_ask, build,
+                        new_report, get)
+        if not d:
+            status["notes"].append(f"{sym}'s follow-up: {why}")
+            continue
+        status["meetings"] += 1
+        status["trades"] += bool(d["trade"])
+        W.write_json(BOOK, book)
     snapshot(book, now)
     book["last"] = status
     W.write_json(BOOK, book)
     return status
+
+
+def due_followups(book, now):
+    """[(symbol, follow-up, why now)], soonest first: its day has come, or
+    Warren has re-checked it on a new report since the panel last met."""
+    today = et_time.day(et_time.to_eastern(now))
+    fu = book.setdefault("followups", {})
+    for sym in [s for s in fu if s not in watched(book)]:
+        fu.pop(sym)                               # sold and off the watchlist: nothing to look at
+    out = []
+    for sym, f in fu.items():
+        c = W.latest(sym) or {}
+        if c.get("recheck") and (c.get("when_utc") or "") > f["set_utc"]:
+            out.append((sym, f, "Warren re-checked it on a new quarterly or annual report"))
+        elif f["due"] <= today:
+            out.append((sym, f, f"the day the panel set for it ({f['why']})"))
+    return sorted(out, key=lambda t: t[1]["due"])
+
+
+def follow_up_event(sym, f, why_now):
+    names = {r: n for r, (n, _) in ROLES.items()}
+    waits = "\n".join(f"  {names[r]}: {w}" for r, w in f.get("waiting", {}).items()) or "  (none of you said)"
+    return (f"FOLLOW-UP - no new headline. The panel met on {sym} on {f['set_utc'][:10]} and did not trade. It meets "
+            f"again now: {why_now}. What each of you said you were waiting for:\n{waits}\n"
+            "Has it happened? Judge it from the evidence below - Warren's check, the news since and how the price "
+            "moved - not from what you said last time.")
 
 
 def snapshot(book, now):
@@ -1222,7 +1314,7 @@ def snapshot(book, now):
 def ideas_question(book):
     have = ", ".join(watched(book)) or "nothing yet"
     return ("You look for new stocks for a beginner's PAPER trading book (practice money). Search the web for "
-            f"up to {IDEAS_PER_WEEK} US-listed stocks worth putting through a full checklist this week. Judge them in "
+            f"up to {IDEAS_PER_SEARCH} US-listed stocks worth putting through a full checklist now. Judge them in "
             "this order: strong and growing free cash flow; revenue growing over the last three years; debt under "
             "control and borrowing that pays for growth, not losses; a profit margin earned by the business "
             "itself; a price that is reasonable against its rivals. Any size and any risk level is fine, but "
@@ -1241,7 +1333,7 @@ def read_ideas(text, tickers, exclude):
         return [], ["no readable JSON"]
     out, problems = [], []
     for x in (d.get("ideas") or [])[:10] if isinstance(d, dict) else []:
-        if len(out) >= IDEAS_PER_WEEK:
+        if len(out) >= IDEAS_PER_SEARCH:
             break
         sym = str((x or {}).get("symbol") or "").upper().strip()
         why = str((x or {}).get("why") or "").strip()[:300]
@@ -1262,7 +1354,7 @@ def ideas(now=None, ask=None, panel=None, build=None, new_report=None, get=None,
     log = (W.read_json(IDEAS_LOG, {}) or {}).get("runs") or []
     run = {"utc": iso(now), "ideas": [], "problems": [], "note": ""}
     if W.runs_today() >= W.RUNS_PER_DAY:
-        run["note"] = f"Warren's {W.RUNS_PER_DAY} Opus runs today are used - the search waits for next week"
+        run["note"] = f"Warren's {W.RUNS_PER_DAY} Opus runs today are used - the search waits for the next one"
     else:
         W.runs_today(bump=True)
         ok, text = (ask or (lambda q: _wake().ask("warren-ideas", q, W.ASK_TIMEOUT, tools=("WebSearch",))))(
@@ -1303,6 +1395,10 @@ def add_watch(sym, why, by, now=None):
 def remove_watch(sym):
     st = [x for x in watchlist() if x["symbol"] != sym.upper()]
     W.write_json(WATCHLIST, {"stocks": st})
+    book = load_book()
+    if book and sym.upper() not in {p["symbol"] for p in book["positions"]}:
+        (book.get("followups") or {}).pop(sym.upper(), None)
+        W.write_json(BOOK, book)
     return st
 
 
@@ -1319,12 +1415,13 @@ def board():
         rows.append({"symbol": p["symbol"], "shares": p["shares"], "price": m, "value": round(pv, 2),
                      "cost": p["cost"], "gain": round(pv - p["cost"], 2), "gain_pct": pct(pv - p["cost"], p["cost"]),
                      "weight": pct(pv, v), "over_limit": pct(pv, v) > MAX_PCT, "from": p.get("from"),
-                     "decision": c.get("decision"), "checked": (c.get("when_utc") or "")[:10], "lines": lines_of(c)})
+                     "decision": c.get("decision"), "checked": (c.get("when_utc") or "")[:10], "lines": lines_of(c),
+                     "follow_up": (book.get("followups") or {}).get(p["symbol"])})
     watch = []
     for x in watchlist():
         c = W.latest(x["symbol"]) or {}
         watch.append(dict(x, decision=c.get("decision"), checked=(c.get("when_utc") or "")[:10], lines=lines_of(c),
-                          held=bool(held(book, x["symbol"]))))
+                          held=bool(held(book, x["symbol"])), follow_up=(book.get("followups") or {}).get(x["symbol"])))
     trades = list(reversed(book["trades"]))
     decisions = list(reversed((W.read_json(DECISIONS, {}) or {}).get("decisions") or []))[:40]
     base = baseline(book)

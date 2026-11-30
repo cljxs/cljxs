@@ -1,5 +1,5 @@
 [Unit]
-Description=Warren's paper book - the weekly search for new stocks (paper money only)
+Description=Warren's paper book - the search for new stocks, Sundays and Wednesdays (paper money only)
 Documentation=https://github.com/cljxs/cljxs
 After=network-online.target
 Wants=network-online.target
