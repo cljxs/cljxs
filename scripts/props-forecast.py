@@ -155,7 +155,7 @@ MARKETS = {
     "receiving_targets": {"stat": "receivingTargets",  "unit": "tgts",
                           "book": None,       # no book offers targets
                           "thresholds": (4, 5, 6, 8),
-                          "counts": True},
+                          "counts": True, "forecast": False},
     "rushing_yards":     {"stat": "rushingYards",      "unit": "yds",
                           "book": "Total Rushing Yards (incl. overtime)",
                           "thresholds": (30, 50, 70, 90),
@@ -163,8 +163,16 @@ MARKETS = {
     "rushing_attempts":  {"stat": "rushingAttempts",   "unit": "att",
                           "book": "Total Carries (incl. overtime)",
                           "thresholds": (8, 12, 15, 18),
-                          "counts": True},
+                          "counts": True, "forecast": False},
 }
+
+# The markets Peter forecasts, shows and is graded on. Owner, 2026-12-01:
+# "get rid of targets and rushing attempts because i can't bet on either of
+# those on draft kings". They stay in MARKETS, read from every game log,
+# because POOLS ranks who is worth forecasting by them (a receiver's targets,
+# a back's carries) and nfl-defense.py's table shows targets allowed -
+# deleting them would quietly rank players alphabetically again.
+FORECAST = tuple(m for m, spec in MARKETS.items() if spec.get("forecast", True))
 
 # A market belongs to a player only if he has actually done it. A wide
 # receiver has a rushingYards column and it is zero every week, and a blocking
@@ -756,7 +764,7 @@ def catalogue():
     """
     return {m: {"unit": spec["unit"], "thresholds": list(spec["thresholds"]),
                 "counts": spec["counts"], "stat": spec["stat"]}
-            for m, spec in MARKETS.items()}
+            for m, spec in MARKETS.items() if m in FORECAST}
 
 
 def save(data):
@@ -779,6 +787,8 @@ def rows_for_player(event_id, fixture, kickoff, aid, name, pos, team,
     """One row per market this player actually has a history in."""
     rows = []
     for market, spec in MARKETS.items():
+        if market not in FORECAST:
+            continue
         sample = samples.get(market) or []
         thresholds = spec["thresholds"]
         if len(sample) < MIN_GAMES or not is_relevant(sample, thresholds):
@@ -911,7 +921,7 @@ def cmd_forecast(event_id):
     save(data)
     rough = sum(1 for f in data["forecasts"]
                 if f.get("event_id") == str(event_id) and f.get("coarse"))
-    print(f"\n{made} forecast(s) written across {len(MARKETS)} markets, "
+    print(f"\n{made} forecast(s) written across {len(FORECAST)} markets, "
           f"{thin} player(s) skipped"
           + (f", {len(benched)} ruled out." if benched else "."))
     print(f"Each percentage carries its {INTERVAL_SPAN}% interval in brackets - how far it "
@@ -1448,6 +1458,9 @@ def calibration_report(forecasts):
     None when nothing is graded yet. `markets` is None while the sample is
     too thin to split (see too_thin_to_judge) - held back, not empty.
     """
+    # Graded on what can be bet: forecasts of a market no longer forecast
+    # (targets, carries - 2026-12-01) stay in the file and out of the card.
+    forecasts = [f for f in forecasts if f.get("market") in FORECAST]
     done = [f for f in forecasts if f.get("actual") is not None]
     if not done:
         return None

@@ -5557,6 +5557,43 @@ class WhoBeatsPeterAndWhoFallsShort(unittest.TestCase):
             self.assertIn(bit, page)
 
 
+class OnlyWhatDraftKingsOffers(unittest.TestCase):
+    """Owner, 2026-12-01: "get rid of targets and rushing attempts because i
+    can't bet on either of those on draft kings". Not forecast, not a tab,
+    not on the report card - but still read, because who gets forecast is
+    ranked by targets and carries."""
+
+    def setUp(self):
+        self.m = load("props_forecast_dk", "props-forecast.py")
+
+    def test_neither_is_forecast_or_a_tab(self):
+        self.assertEqual(set(self.m.FORECAST), {"passing_yards", "passing_tds", "receiving_yards",
+                                                "receptions", "rushing_yards"})
+        self.assertNotIn("receiving_targets", self.m.catalogue())
+        self.assertNotIn("rushing_attempts", self.m.catalogue())
+        samples = {m: [float(t) for t in range(20)] * 2 for m in self.m.MARKETS}
+        rows = self.m.rows_for_player("1", "A @ B", "2026-12-07T18:00Z", "9", "A Back", "RB", "B",
+                                      samples, 2, "active")
+        made = {r["market"] for r in rows}
+        self.assertTrue(made, "the other markets are still forecast")
+        self.assertFalse(made & {"receiving_targets", "rushing_attempts"})
+
+    def test_the_report_card_leaves_them_out(self):
+        f = lambda m: {"event_id": "1", "market": m, "probabilities": {"5": 60.0}, "actual": 9.0}
+        r = self.m.calibration_report([f("receiving_targets"), f("rushing_attempts"), f("receptions")])
+        self.assertEqual(r["graded"], 1)
+        self.assertIsNone(self.m.calibration_report([f("receiving_targets")]))
+
+    def test_targets_and_carries_still_rank_who_is_forecast(self):
+        # Deleting them from MARKETS would empty the volume POOLS rank by,
+        # and players would be picked alphabetically again.
+        for pool in self.m.POOLS:
+            for m in pool["volume"]:
+                self.assertIn(m, self.m.MARKETS, f"{pool['name']} ranks by {m}")
+        log = {"receiving_targets": [("s", 9.0), ("s", 7.0)], "rushing_attempts": [("s", 2.0)]}
+        self.assertEqual(self.m.usage_of(log, ("receiving_targets", "rushing_attempts")), 18.0)
+
+
 class TwoBarsWithNoGameBetweenThem(unittest.TestCase):
     """Stafford came back 76.2% for 200+ AND 76.2% for 225+.
 
@@ -6484,9 +6521,12 @@ class OneScreenPerMarket(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_the_catalogue_is_every_market_and_nothing_else(self):
+        # Every market Peter forecasts (FORECAST), in MARKETS' order - since
+        # 2026-12-01 not targets or carries, which are read but not bet.
         cat = self.m.catalogue()
-        self.assertEqual(list(cat), list(self.m.MARKETS))
-        for name, spec in self.m.MARKETS.items():
+        self.assertEqual(list(cat), list(self.m.FORECAST))
+        self.assertEqual(list(self.m.FORECAST), [m for m in self.m.MARKETS if m in self.m.FORECAST])
+        for name, spec in ((m, self.m.MARKETS[m]) for m in self.m.FORECAST):
             self.assertEqual(cat[name]["unit"], spec["unit"])
             self.assertEqual(cat[name]["thresholds"], list(spec["thresholds"]))
             self.assertEqual(cat[name]["counts"], spec["counts"])
@@ -6496,7 +6536,7 @@ class OneScreenPerMarket(unittest.TestCase):
         # save that dropped the catalogue would empty the tab bar.
         self.m.save({"forecasts": []})
         on_disk = json.loads(self.m.STORE.read_text())
-        self.assertEqual(list(on_disk["markets"]), list(self.m.MARKETS))
+        self.assertEqual(list(on_disk["markets"]), list(self.m.FORECAST))
 
     def test_the_order_survives_the_round_trip(self):
         # The tab order is the catalogue's order, so passing markets stay
