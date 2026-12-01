@@ -138,6 +138,13 @@
 .vsk{font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:#9aa6c4;margin-bottom:4px}
 .cells{display:flex;flex-wrap:wrap;gap:6px 18px}.cell{font-size:14px;max-width:170px}.cell .sym{font-size:12px;color:#9aa6c4;font-weight:600}
 .cell.mine{font-weight:700;color:#fff}.cell.mine .sym{color:#f3d36b}.cell.avg{color:#c9d2ea;border-left:1px solid #2a3350;padding-left:12px}.vsnote{font-size:13px;color:#c9d2ea;margin-top:4px;line-height:1.45}
+.story{margin:6px 0 0;padding-left:18px}.story li{margin:6px 0;line-height:1.45}
+.bookrow{padding:10px 0;border-bottom:1px solid var(--line,#2a3350)}.bookrow:last-child{border-bottom:0}
+.bookrow .top{display:flex;justify-content:space-between;gap:10px;align-items:center}
+.stats{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}.stats .stat{flex:1 1 140px}
+details.debate{border:1px solid var(--line,#2a3350);border-radius:8px;padding:8px 10px;margin:8px 0}
+details.debate summary{cursor:pointer;line-height:1.6}.vote{margin:6px 0 0}.red{color:#f08a8a}.green{color:#7fd6a0}
+pre.evid{white-space:pre-wrap;font:12px/1.45 ui-monospace,monospace;margin:4px 0;max-height:320px;overflow:auto}details.evidence{margin:6px 0}
 .settle{margin:8px 0 0;padding-left:18px}.settle li{margin:6px 0}.who{display:inline-block;font-size:12px;padding:1px 7px;border-radius:9px;margin-left:4px}
 .who.nasdaq,.who.warren{background:#1f4d36;color:#bdf0d0}.who.both{background:#3a3f5c;color:#d5d9f5}.who.opus{background:#4d421f;color:#f3e2a8}.who.open{background:#5c2626;color:#f5c5c5}
 .means{font-size:13.5px;line-height:1.5;margin-top:6px;color:#dfe6f3}
@@ -210,6 +217,12 @@
         <button class="btn sm" id="h-add" style="margin-top:8px">Add or update</button>
       </div>
 
+      <div class="card" id="book-card">
+        <div class="k">Paper book - an AI runs a practice copy of your portfolio</div>
+        <div id="book-sum" class="why">Loading...</div>
+        <button class="btn sm" id="book-open" style="margin-top:8px">Open the paper book</button>
+      </div>
+
       <div class="card" id="recheck-card" style="display:none">
         <div class="k">After-earnings re-checks</div>
         <div id="rechecks"></div>
@@ -225,6 +238,8 @@
   </div>
   <!-- One stock you own, as its own page (owner, 2026-11-19): Back returns to the checklist screen -->
   <div id="stock" class="stockpage" hidden></div>
+  <!-- Warren's paper book (owner, 2026-11-23): its own page, Back returns -->
+  <div id="book" class="stockpage" hidden></div>
 </div>
 
 <script src="/shared/busy.js"></script>
@@ -250,9 +265,10 @@ if (new URLSearchParams(location.search).get('embed') === '1') {
   addEventListener('keydown', e => { if (e.key === 'Escape' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) close(); });
 }
 
-let D = null, shown = null, poll = null;
+let D = null, shown = null, poll = null, B = null, bookOpen = false;
 
 async function load() {
+  loadBook();             // the book does not wait on the holdings' prices
   try {
     D = await (await fetch('/api/warren')).json();
   } catch (e) { D = { ok: false, error: String(e) }; }
@@ -389,8 +405,12 @@ function report(c) {
   ${sec('cash', 3, 'Does it make cash, and is the dividend safe?', rowsTable(s.cash.rows))}
   ${sec('debt', 4, 'Debt &mdash; how much, and what is it paying for?', `
     <div class="k">Part A: how much</div>${rowsTable(d.rows)}
-    <div class="k" style="margin-top:14px">Part B: the ${esc((d.year_end || '').slice(0, 4))} cash flow, line by line</div>
+    <div class="k" style="margin-top:14px">${esc(d.part_b_title || `Part B: the ${(d.year_end || '').slice(0, 4)} cash flow, line by line`)}</div>
     <table>${(d.part_b || []).map(([l, v]) => `<tr><td>${esc(l)}</td><td class="num">${esc(v)}</td></tr>`).join('')}</table>
+    ${d.part_b_src ? `<div class="src">Source: ${d.part_b_src.map(x => `<a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.label)}</a>`).join(' · ')}</div>` : ''}
+    ${(d.story || []).length ? `<div class="k" style="margin-top:14px">Why the debt rose - what the filing and news say</div>
+      <ul class="story">${d.story.map(x => `<li>${x.amount ? `<b>${esc(x.line)}, ${esc(x.amount)}:</b> ` : `<b>${esc(x.line)}:</b> `}${esc(x.what)} <a href="${esc(x.source.url)}" target="_blank" rel="noopener">${esc(x.source.label)}</a></li>`).join('')}</ul>
+      <div class="foot">The words are Opus's reading of the filing and news; each dollar figure is the cash flow statement's own.</div>` : ''}
     <p><b>Quick test:</b> ${d.pays_dividend === false ? 'it paid no dividend that year, so no dividend can be paid on a loan.' : `operating cash &minus; dividends paid = <b>${esc(d.quick_test)}</b>. ${d.quick_test_ok ? 'Positive, so the dividend is <b>not</b> paid on a loan.' : '<span class="err">Negative: the dividend is being paid on a loan.</span>'}`}</p>
     ${rk.debt_note ? `<p class="muted">Warren: ${esc(rk.debt_note)}</p>` : ''}<div class="foot">${esc(d.note || '')}</div>`)}
   ${sec('price', 5, 'Is the price fair? Compare with its sector', `
@@ -529,6 +549,150 @@ function drawHoldings() {
     || '<div class="muted">Nothing yet. Add what you own so Step 6 can check how much is in one sector.</div>';
   document.querySelectorAll('[data-own]').forEach(b => b.onclick = () => openStock(b.dataset.own));
 }
+
+// ---- Warren's paper book: practice money, run by a three-AI panel
+const ROLE = { bull: 'Bull', bear: 'Bear', risk: 'Risk manager' };
+async function loadBook() {
+  try { B = await (await fetch('/api/warren/book')).json(); } catch (e) { B = { error: String(e) }; }
+  drawBookCard();
+  if (bookOpen) drawBook();
+}
+function drawBookCard() {
+  if (!B || B.error) { $('book-sum').textContent = B && B.error ? `Could not read the paper book: ${B.error}` : 'Loading...'; return; }
+  if (!B.started) {
+    $('book-sum').innerHTML = `Not started yet. Its first run copies What I own (shares and average prices) and adds ${usd(B.start_cash)} of paper cash, then a three-AI panel trades it on the news.`;
+    return;
+  }
+  const new_ = B.unseen ? ` &middot; <b class="red">${B.unseen} new trade${B.unseen > 1 ? 's' : ''}</b>` : '';
+  $('book-sum').innerHTML = `Worth <b>${usd(B.value)}</b> &middot; ${signed(B.vs_baseline)} against doing nothing${new_}`;
+}
+function openBook() {
+  bookOpen = true;
+  document.querySelector('.grid').hidden = true;
+  $('book').hidden = false;
+  try { history.pushState({ book: 1 }, ''); } catch { /* fine without history */ }
+  drawBook();
+  window.scrollTo({ top: 0 });
+  if (B && B.unseen) fetch('/api/warren/book/seen', { method: 'POST' }).then(() => loadBook());
+}
+function closeBook(fromHistory) {
+  if (!bookOpen) return;
+  bookOpen = false;
+  $('book').hidden = true;
+  $('book').innerHTML = '';
+  document.querySelector('.grid').hidden = false;
+  if (!fromHistory) { try { if (history.state && history.state.book) history.back(); } catch { /* ignore */ } }
+  window.scrollTo({ top: 0 });
+}
+window.addEventListener('popstate', () => closeBook(true));
+function linesHtml(l) {
+  if (!l || (!l.buy && !(l.sell || []).length)) return '<div class="why">No check yet - Warren checks it before any trade.</div>';
+  return `<div class="why"><b>What would make me buy:</b> ${esc(l.buy || '-')}</div>
+    <div class="why"><b>What would make me sell:</b> ${(l.sell || []).map((r, i) => `${i + 1}. ${esc(r)}`).join(' &middot; ') || '-'}</div>`;
+}
+function voteHtml(role, v) {
+  const p = v.vote === 'buy' ? 'G' : v.vote === 'sell' ? 'R' : 'Y';
+  return `<div class="vote"><b>${ROLE[role]}</b> <span class="pill ${p}">${esc(v.vote)}</span>
+    ${v.line && v.line !== 'none' ? `<span class="muted">(${esc(v.line)})</span>` : ''}
+    ${v.model ? `<span class="muted">&middot; ${esc(v.model)}</span>` : ''}
+    ${v.replies ? `<div class="why"><b>Answering the question put to it:</b> ${esc(v.replies)}</div>` : ''}
+    ${v.answers ? `<div class="why"><b>To the others:</b> ${esc(v.answers)}</div>` : ''}
+    <div class="why">${esc(v.why)}</div>${refusedHtml(v)}</div>`;
+}
+function refusedHtml(v) {
+  if (!v.failed && !v.retried) return '';
+  if (!v.failed) return `<div class="why muted">(its first answer was sent back once and fixed)</div>`;
+  return `<details class="evidence"><summary class="muted">Why code could not use it${v.rejected ? ': ' + esc(v.rejected) : ''}</summary>
+    ${v.said ? `<pre class="evid">${esc(v.said)}</pre>` : '<div class="why muted">Nothing came back.</div>'}</details>`;
+}
+function questionHtml(role, q) {
+  if (q.failed) return `<div class="vote"><b>${ROLE[role]}</b> <span class="muted">asked nothing usable</span>${refusedHtml(q)}</div>`;
+  return `<div class="vote"><b>${ROLE[role]}</b> <span class="muted">asks ${ROLE[q.to] || esc(q.to)}${q.model ? ' &middot; ' + esc(q.model) : ''}</span>
+    <div class="why">${esc(q.question)}</div></div>`;
+}
+function evidenceHtml(ev) {
+  if (!ev) return '';
+  const part = (label, text) => text ? `<div class="why"><b>${label}</b><pre class="evid">${esc(text)}</pre></div>` : '';
+  return `<details class="evidence"><summary class="muted">What the panel was given</summary>
+    ${part('All three:', ev.shared)}${part('The Bull only:', ev.bull)}${part('The Bear only:', ev.bear)}${part('The Risk manager only:', ev.risk)}
+    ${(ev.missing || []).length ? `<div class="why"><b>Could not get:</b> ${ev.missing.map(esc).join('; ')}</div>` : ''}</details>`;
+}
+function roundsHtml(d) {
+  const each = (o, f) => Object.entries(o || {}).map(([r, v]) => f(r, v)).join('');
+  if (!d.final) return `<div class="k" style="margin-top:8px">Round 1 - each on their own</div>${each(d.round1, voteHtml)}
+      <div class="k" style="margin-top:8px">Round 2 - after reading the others</div>${each(d.round2, voteHtml)}`;
+  return `<div class="k" style="margin-top:8px">Round 1 - each on their own</div>${each(d.round1, voteHtml)}
+      <div class="k" style="margin-top:8px">Round 2 - cross-examination: one question each</div>${each(d.questions, questionHtml)}
+      <div class="k" style="margin-top:8px">Round 3 - answers and the final vote</div>${each(d.final, voteHtml)}`;
+}
+function followHtml(f) {
+  if (!f) return '';
+  const names = {bull: 'Bull', bear: 'Bear', risk: 'Risk manager'};
+  const day = new Date(f.due + 'T12:00:00').toLocaleDateString(undefined, {weekday: 'short', month: 'short', day: 'numeric'});
+  const waits = Object.entries(f.waiting || {}).map(([r, w]) => `<div class="why">&middot; <b>${names[r] || esc(r)}</b> waits for: ${esc(w)}</div>`).join('');
+  return `<div class="why"><b>Looks again ${esc(day)}</b> <span class="muted">- ${esc(f.why)}, or sooner on big news or a new report</span></div>${waits}`;
+}
+function drawBook() {
+  const el = $('book');
+  const back = '<button class="btn sm" id="book-back">&larr; Back to Warren</button>';
+  if (!B || !B.started) {
+    el.innerHTML = `${back}<div class="card"><h2>Paper book</h2><div class="why">${B && B.started === false ? 'Not started yet - it starts on its first timer run.' : 'Loading...'}</div></div>`;
+    $('book-back').onclick = () => closeBook();
+    return;
+  }
+  const stat = (label, val, sub) => `<div class="stat"><div class="n">${label}</div><div class="v">${val}</div>${sub ? `<div class="why">${sub}</div>` : ''}</div>`;
+  const t = B.today || {}, c = B.caps || {};
+  const pos = (B.positions || []).map(p => `<div class="bookrow">
+      <div class="top"><span><b>${esc(p.symbol)}</b> ${p.decision ? dpill(p.decision) : ''} <span class="muted">${p.weight}% of the book${p.over_limit ? ' - over the 20% limit, not added to' : ''}</span></span>
+      <span class="num">${usd(p.value)} <span class="${p.gain < 0 ? 'red' : 'green'}">${signed(p.gain)} (${p.gain_pct}%)</span></span></div>
+      <div class="why">${Number(p.shares).toFixed(4)} shares at ${p.price ? usd(p.price) : '-'} &middot; cost ${usd(p.cost)} &middot; ${esc(p.from || '')}${p.checked ? ` &middot; Warren checked ${esc(p.checked)}` : ''}</div>
+      ${linesHtml(p.lines)}${followHtml(p.follow_up)}</div>`).join('') || '<div class="muted">No stocks - all cash.</div>';
+  const watch = (B.watchlist || []).map(w => `<div class="bookrow">
+      <div class="top"><span><b>${esc(w.symbol)}</b> ${w.decision ? dpill(w.decision) : ''} <span class="muted">${w.by === 'ideas' ? 'found by its own search' : 'added by you'}${w.held ? ' &middot; held' : ''}</span></span>
+      <button class="btn sm" data-unwatch="${esc(w.symbol)}">Remove</button></div>
+      ${w.why ? `<div class="why">${esc(w.why)}</div>` : ''}${linesHtml(w.lines)}${followHtml(w.follow_up)}</div>`).join('') || '<div class="muted">Nothing on the watchlist yet.</div>';
+  const trades = (B.trades || []).map(x => `<tr><td>${when(x.utc)}</td><td><b>${esc(x.symbol)}</b></td>
+      <td><span class="pill ${x.side === 'buy' ? 'G' : 'R'}">${x.side}</span></td><td class="num">${Number(x.shares).toFixed(4)} @ ${usd(x.price)}</td>
+      <td class="num">${usd(x.notional)}${x.gain !== undefined ? `<div class="${x.gain < 0 ? 'red' : 'green'}">${signed(x.gain)}</div>` : ''}</td></tr>`).join('');
+  const debates = (B.decisions || []).map(d => `<details class="debate"><summary><b>${esc(d.symbol)}</b>
+      <span class="pill ${d.outcome === 'buy' ? 'G' : d.outcome === 'sell' ? 'R' : 'Y'}">${esc(d.outcome)}</span>
+      <span class="muted">${when(d.utc)} &middot; ${d.kind === 'idea' ? 'new idea' : d.kind === 'follow-up' ? 'follow-up' : 'news'} &middot; ${esc(d.result)}</span></summary>
+      <div class="why"><b>What happened:</b> ${esc(d.event)}</div>
+      <div class="why"><b>Warren's check:</b> ${esc(d.check.decision || '-')} &middot; ${esc(d.check.how)}</div>
+      ${linesHtml(d.lines)}
+      ${evidenceHtml(d.evidence)}
+      ${roundsHtml(d)}
+      <div class="why"><b>Verdict:</b> ${esc(d.note)} &middot; ${esc(d.result)}</div></details>`).join('')
+    || '<div class="muted">No meetings yet. The panel meets when Warren rates a headline High or Major on a stock the book holds or watches.</div>';
+  const ideas = (B.ideas || []).map(r => `<div class="why">${when(r.utc)}: ${(r.ideas || []).map(i => `<b>${esc(i.symbol)}</b> - ${esc(i.result || '')}`).join('; ') || esc(r.note || 'no new ideas')}</div>`).join('');
+  el.innerHTML = `${back}
+    <div class="card"><h2>Paper book <span class="pill Y">PAPER MONEY</span></h2>
+      <div class="why">An AI-run practice copy of your portfolio. It started ${when(B.started_utc)} with your holdings and ${usd(B.start_cash)} of paper cash, and trades on its own - never with real money. Before any trade Warren checks the stock; a panel of three AIs argue it out - a Bull who makes the case for acting, a Bear (on a different AI model) who makes the case against, and a Risk manager who judges only what it does to the book. Code hands each its own evidence: the article, the stock's recent news and how the price moved, analysts, insiders, short sellers, the market's mood, how your holdings move together. Round 1 they vote alone, round 2 each puts one pointed question to another, round 3 they answer and vote again - and only a final vote all three agree on is traded. Code sets every size: ${B.buy_pct}% of the book a buy, at most ${B.max_pct}% in one stock.</div>
+      <div class="stats">${stat('Worth now', usd(B.value))}${stat('Cash', usd(B.cash))}${stat('If it had done nothing', usd(B.baseline), signed(B.vs_baseline) + ' from its trades')}${stat('Today', `${t.meetings || 0}/${c.meetings} meetings`, `${t.trades || 0}/${c.trades} trades &middot; ${t.checks || 0}/${c.checks} fresh checks`)}</div>
+      ${(B.seed_notes || []).map(n => `<div class="why">Note: ${esc(n)}</div>`).join('')}
+      ${(B.problems || []).length ? `<div class="why red">The ledger does not balance: ${B.problems.map(esc).join('; ')}</div>` : ''}
+      ${B.last ? `<div class="foot">Last run ${when(B.last.run_utc)}: ${B.last.meetings} meeting(s), ${B.last.trades} trade(s)${(B.last.notes || []).length ? ' &middot; ' + B.last.notes.map(esc).join(' &middot; ') : ''}</div>` : ''}
+    </div>
+    <div class="card"><h2>What it holds</h2>${pos}</div>
+    <div class="card"><h2>Watchlist</h2><div class="why">Stocks it may buy. You add them here; its own search adds more on Sundays and Wednesdays. Warren checks each before any buy. When the panel passes on a stock it sets a day to look again, and notes what it is waiting for.</div>
+      <div class="row2" style="margin-top:8px"><input id="w-sym" placeholder="Ticker" maxlength="10" autocapitalize="characters"><input id="w-why" placeholder="Why (optional)" maxlength="300"></div>
+      <button class="btn sm" id="w-add" style="margin-top:8px">Add to watchlist</button><div id="w-msg" class="why"></div>
+      <div style="margin-top:10px">${watch}</div></div>
+    <div class="card"><h2>Panel meetings</h2>${debates}</div>
+    <div class="card"><h2>Trades</h2>${trades ? `<table><tr><th>When</th><th>Stock</th><th></th><th>Shares</th><th>Amount</th></tr>${trades}</table>` : '<div class="muted">No trades yet.</div>'}</div>
+    <div class="card"><h2>Idea search</h2>${ideas || '<div class="muted">Not run yet - Sundays and Wednesdays, 6:40 PM Eastern.</div>'}</div>`;
+  $('book-back').onclick = () => closeBook();
+  $('w-add').onclick = () => watchBook('add', $('w-sym').value, $('w-why').value);
+  document.querySelectorAll('[data-unwatch]').forEach(b => b.onclick = () => watchBook('remove', b.dataset.unwatch));
+}
+async function watchBook(action, symbol, why) {
+  const r = await fetch('/api/warren/book/watch', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, symbol, why }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const m = $('w-msg'); if (m) m.textContent = j.error || 'could not change the watchlist'; return; }
+  loadBook();
+}
+$('book-open').onclick = openBook;
 
 // ---- one stock you own, as the main page
 function msg(html) { $(openHold ? 's-msg' : 'h-msg').innerHTML = html; }
