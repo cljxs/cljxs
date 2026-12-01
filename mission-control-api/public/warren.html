@@ -272,6 +272,10 @@ let D = null, shown = null, poll = null, B = null, bookOpen = false;
 
 async function load() {
   loadBook();             // the book does not wait on the holdings' prices
+  if (location.hash.startsWith('#check=') && !checkHashed) {   // "Warren's full analysis" on the book's Holdings tab -
+    checkHashed = true;                                        // opened now, not after every holding's price
+    open(decodeURIComponent(location.hash.slice(7)).toUpperCase()).then(() => $('report').scrollIntoView({ block: 'start' }));
+  }
   try {
     D = await (await fetch('/api/warren')).json();
   } catch (e) { D = { ok: false, error: String(e) }; }
@@ -282,6 +286,7 @@ async function load() {
   else if (D && D.job && D.job.state === 'done' && shown !== D.job.symbol && D.job.symbol) open(D.job.symbol, true);
   else if (!shown && D && (D.checks || []).length) open(D.checks[0].symbol);
 }
+let checkHashed = false;
 
 function draw() {
   if (!D || !D.ok) { $('report').innerHTML = `<div class="card err">${esc((D || {}).error || 'Could not reach Warren')}</div>`; return; }
@@ -313,7 +318,7 @@ async function open(symbol, fromJob) {
   const r = await fetch('/api/warren/check/' + encodeURIComponent(symbol));
   if (!r.ok) { $('report').innerHTML = `<div class="card err">No check of ${esc(symbol)} yet.</div>`; return; }
   report(await r.json());
-  draw();
+  if (D) draw();   // opened from a link before /api/warren answered: load() draws when it does
 }
 
 function watchWords(c) {
@@ -567,7 +572,8 @@ let bookHashed = false;
 function bookTabs() {
   const q = document.body.classList.contains('embed') ? '&embed=1' : '';
   const t = (id, label) => `<a class="booktab" href="/warren-book?tab=${id}${q}">${label}</a>`;
-  return `<nav class="booktabs" aria-label="Paper book tabs"><span class="booktab on">Holdings</span>${t('analysis', 'Analysis')}${t('valuations', 'Valuations')}${t('dividends', 'Dividends')}${t('returns', 'Returns')}${t('updates', 'Updates')}</nav>`;
+  // Holdings moved to /warren-book (owner, 2026-12-01); this view is the Panel tab
+  return `<nav class="booktabs" aria-label="Paper book tabs">${t('holdings', 'Holdings')}${t('analysis', 'Analysis')}${t('valuations', 'Valuations')}${t('dividends', 'Dividends')}${t('returns', 'Returns')}${t('updates', 'Updates')}<span class="booktab on">Panel</span></nav>`;
 }
 function drawBookCard() {
   if (!B || B.error) { $('book-sum').textContent = B && B.error ? `Could not read the paper book: ${B.error}` : 'Loading...'; return; }
@@ -678,7 +684,7 @@ function drawBook() {
     || '<div class="muted">No meetings yet. The panel meets when Warren rates a headline High or Major on a stock the book holds or watches.</div>';
   const ideas = (B.ideas || []).map(r => `<div class="why">${when(r.utc)}: ${(r.ideas || []).map(i => `<b>${esc(i.symbol)}</b> - ${esc(i.result || '')}`).join('; ') || esc(r.note || 'no new ideas')}</div>`).join('');
   el.innerHTML = `${back}${bookTabs()}
-    <div class="card"><h2>Paper book <span class="pill Y">PAPER MONEY</span></h2>
+    <div class="card"><h2>The panel <span class="pill Y">PAPER MONEY</span></h2>
       <div class="why">An AI-run practice copy of your portfolio. It started ${when(B.started_utc)} with your holdings and ${usd(B.start_cash)} of paper cash, and trades on its own - never with real money. Before any trade Warren checks the stock; a panel of three AIs argue it out - a Bull who makes the case for acting, a Bear (on a different AI model) who makes the case against, and a Risk manager who judges only what it does to the book. Code hands each its own evidence: the article, the stock's recent news and how the price moved, analysts, insiders, short sellers, the market's mood, how your holdings move together. Round 1 they vote alone, round 2 each puts one pointed question to another, round 3 they answer and vote again - and only a final vote all three agree on is traded. Code sets every size: ${B.buy_pct}% of the book a buy, at most ${B.max_pct}% in one stock.</div>
       <div class="stats">${stat('Worth now', usd(B.value))}${stat('Cash', usd(B.cash))}${stat('If it had done nothing', usd(B.baseline), signed(B.vs_baseline) + ' from its trades')}${stat('Today', `${t.meetings || 0}/${c.meetings} meetings`, `${t.trades || 0}/${c.trades} trades &middot; ${t.checks || 0}/${c.checks} fresh checks`)}</div>
       ${(B.seed_notes || []).map(n => `<div class="why">Note: ${esc(n)}</div>`).join('')}
@@ -704,7 +710,8 @@ async function watchBook(action, symbol, why) {
   if (!r.ok) { const m = $('w-msg'); if (m) m.textContent = j.error || 'could not change the watchlist'; return; }
   loadBook();
 }
-$('book-open').onclick = openBook;
+// the book opens on its Holdings tab; the Panel (this view) is a tab there
+$('book-open').onclick = () => { location.href = '/warren-book?tab=holdings' + (document.body.classList.contains('embed') ? '&embed=1' : ''); };
 
 // ---- one stock you own, as the main page
 function msg(html) { $(openHold ? 's-msg' : 'h-msg').innerHTML = html; }

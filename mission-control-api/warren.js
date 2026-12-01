@@ -138,7 +138,7 @@ function register(app) {
   // The book's pages (scripts/warren-pages.py, owner 2026-12-01): Analysis,
   // Valuations, Dividends, Returns and Updates, every figure worked out from
   // local files - opening a tab fetches nothing and asks no model.
-  const BOOK_TABS = ['analysis', 'valuations', 'dividends', 'returns', 'updates'];
+  const BOOK_TABS = ['holdings', 'analysis', 'valuations', 'dividends', 'returns', 'updates'];
 
   app.get('/api/warren/book/tab/:name', async (req, res) => {
     const name = String(req.params.name || '');

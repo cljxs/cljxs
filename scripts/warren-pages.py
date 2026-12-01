@@ -161,6 +161,37 @@ def risk_score(v, dd, b):
 
 # ------------------------------------------------------------------ analysis
 
+def rated_rows(c, rating):
+    """Warren's checklist rows with this rating, in his step order."""
+    return [r for st in (c.get("steps") or {}).values() if isinstance(st, dict) for r in st.get("rows") or [] if r.get("rating") == rating]
+
+
+def day_change(sym):
+    """(% move, $ a share) between the last two daily closes, or (None, None)."""
+    cl = B.cached(sym)
+    if len(cl) < 2 or not cl[-2][1]:
+        return None, None
+    return B.pct(cl[-1][1] - cl[-2][1], cl[-2][1]), cl[-1][1] - cl[-2][1]
+
+
+def daily(book):
+    """{date: the day's last snapshot} - the book's value over time, as it was recorded."""
+    by_day = {}
+    for x in book.get("history") or []:
+        by_day[x["utc"][:10]] = x
+    return by_day
+
+
+def perf_lines(book):
+    """The book, the copy left alone and the S&P 500, % since the start, by day."""
+    sd = book["started_utc"][:10]
+    spy = dict(B.cached(B.BENCH))
+    s0 = next((c for d, c in sorted(spy.items()) if d >= sd), None)
+    start = start_value(book)
+    return [{"date": d, "book": B.pct(x["value"] - start, start), "baseline": B.pct(x["baseline"] - start, start),
+             "spy": B.pct(spy[d] - s0, s0) if s0 and d in spy else None} for d, x in sorted(daily(book).items())]
+
+
 def _peers_median(c, key):
     return median([p.get(key) for p in c.get("peers") or [] if p.get("symbol") != c.get("symbol")])
 
@@ -530,16 +561,8 @@ def returns(book, now):
     out.sort(key=lambda r: (-r["held"], -r["value"], r["symbol"]))
     tot = {k: round(sum(r[k] for r in out), 2) for k in ("value", "cost", "unrealized", "realized", "dividends", "total", "invested")}
     tot["pct"] = B.pct(tot["total"], tot["invested"])
-    hist = book.get("history") or []
-    spy = dict(B.cached(B.BENCH))
-    s0 = next((c for d, c in sorted(spy.items()) if d >= sd[:10]), None)
     start = start_value(book)
-    by_day = {}
-    for x in hist:
-        by_day[x["utc"][:10]] = x
-    lines = [{"date": d, "book": B.pct(x["value"] - start, start), "baseline": B.pct(x["baseline"] - start, start),
-              "spy": B.pct(spy[d] - s0, s0) if s0 and d in spy else None} for d, x in sorted(by_day.items())]
-    return {"header": header(book, now), "rows": out, "total": tot, "lines": lines,
+    return {"header": header(book, now), "rows": out, "total": tot, "lines": perf_lines(book),
             "vs_baseline": round(B.value(book) - B.baseline(book), 2), "start": round(start, 2),
             "start_cash": book["start_cash"]}
 
@@ -615,7 +638,7 @@ def updates(book, now):
         when = c.get("when_utc") or ""
         if when < cutoff:
             continue
-        reds = [r for st in (c.get("steps") or {}).values() if isinstance(st, dict) for r in st.get("rows") or [] if r.get("rating") == "Red"]
+        reds = rated_rows(c, "Red")
         if c.get("recheck"):
             items.append({"id": f"check:{sym}:{when}", "cat": "Re-checks", "symbol": sym, "utc": when,
                           "title": f"New report: Warren re-ran the checklist - {c.get('decision')}", "body": c.get("decision_why") or "",
@@ -647,8 +670,7 @@ def updates(book, now):
         i["unread"] = i["id"] not in read
         h = (book.get("marks") or {}).get(i["symbol"])
         i["price"] = h
-        cl = B.cached(i["symbol"])
-        i["day"] = B.pct(cl[-1][1] - cl[-2][1], cl[-2][1]) if len(cl) >= 2 else None
+        i["day"] = day_change(i["symbol"])[0]
         i["name"] = check_of(i["symbol"]).get("company") or i["symbol"]
     items.sort(key=lambda i: i.get("utc") or "", reverse=True)
     return {"header": header(book, now), "items": items, "categories": list(CATEGORIES)}
@@ -665,7 +687,78 @@ def mark(ids=(), dismiss=False, all_read=False, now=None):
     return m
 
 
-TABS = {"analysis": analysis, "valuations": valuations, "dividends": dividends, "returns": returns, "updates": updates}
+# ------------------------------------------------------------------ holdings
+
+ANNUAL_AFTER_DAYS = 90        # a yearly rate from a few weeks is a guess, not a return
+
+
+def snowflake_of(c):
+    """A stock's six checklist steps scored out of 6 (Green 6, Yellow 3, Red 0)."""
+    return [{"key": k, "label": label, "score": RATING.get(((c.get("steps") or {}).get(k) or {}).get("rating"))} for k, label in STEPS]
+
+
+def book_summary(axes):
+    """One plain line from the scorecard: where the book is strongest and weakest."""
+    scored = [a for a in axes if a["score"] is not None]
+    if not scored:
+        return "No stock has a Warren check yet."
+    top = max(a["score"] for a in scored)
+    low = min(a["score"] for a in scored)
+    best = [a["label"] for a in scored if a["score"] == top]
+    worst = [a["label"] for a in scored if a["score"] == low]
+    if top == low:
+        return f"Even across Warren's steps, {top} of 6 on each."
+    return f"Strongest on {' and '.join(best)} ({top}/6); weakest on {' and '.join(worst)} ({low}/6)."
+
+
+def holdings(book, now):
+    hs = holdings_of(book)
+    ret = returns(book, now)
+    by_ret = {r["symbol"]: r for r in ret["rows"]}
+    items = updates(book, now)["items"]
+    div = dividends(book, now)
+    by_div = {p["symbol"]: p for p in div["payers"]}
+    rows, greens, reds = [], 0, 0
+    for h in hs:
+        sym = h["symbol"]
+        c = check_of(sym)
+        n = c.get("numbers") or {}
+        fair = B.fair_values(sym)["blend"]
+        day_pct, day_per_share = day_change(sym)
+        r = by_ret.get(sym) or {}
+        good, bad = rated_rows(c, "Green"), rated_rows(c, "Red")
+        greens, reds = greens + len(good), reds + len(bad)
+        rows.append({"symbol": sym, "name": h["name"], "sector": h["sector"], "price": h["price"], "shares": h["shares"],
+                     "value": h["value"], "cost": h["cost"], "weight": h["weight"],
+                     "avg_cost": round(h["cost"] / h["shares"], 4) if h["shares"] else None,
+                     "fair": fair, "fair_gap": B.pct(fair - h["price"], h["price"]) if fair and h["price"] else None,
+                     "day_pct": day_pct, "day": r2(day_per_share * h["shares"]) if day_per_share is not None else None,
+                     "total": r.get("total"), "total_pct": r.get("pct"), "unrealized": r.get("unrealized"),
+                     "realized": r.get("realized"), "dividends": r.get("dividends"), "since": r.get("since"), "tx": r.get("tx") or [],
+                     "snowflake": snowflake_of(c), "decision": c.get("decision"), "decision_why": c.get("decision_why") or "",
+                     "checked": (c.get("when_utc") or "")[:10],
+                     "market_cap": n.get("market_cap"), "ps": n.get("ps"), "pe_forward": n.get("pe_forward"),
+                     "eps_growth": n.get("eps_growth"), "yield": n.get("yield"), "target": B.target_of(sym),
+                     "rewards": [{"check": x["check"], "answer": x.get("answer") or ""} for x in good],
+                     "risks": [{"check": x["check"], "answer": x.get("answer") or ""} for x in bad],
+                     "est_dividends": (by_div.get(sym) or {}).get("next12"),
+                     "updates": [i for i in items if i["symbol"] == sym], "notes": W.notes_of(sym)})
+    v, start = B.value(book), start_value(book)
+    days = (now - B.parse(book["started_utc"])).days
+    axes = scorecard(hs)
+    t = ret["total"]
+    chart = [{"date": d, "value": x["value"], "stocks": x.get("stocks"), "parts": x.get("parts")} for d, x in sorted(daily(book).items())]
+    return {"header": header(book, now), "rows": rows, "chart": chart, "lines": perf_lines(book), "put_in": round(start, 2),
+            "total_return": t["total"], "total_return_pct": t["pct"], "days": days,   # the Returns tab's total gain, one figure
+            "annual": round(((v / start) ** (365 / days) - 1) * 100, 1) if days >= ANNUAL_AFTER_DAYS and start else None,
+            "annual_after": ANNUAL_AFTER_DAYS, "snowflake": axes, "summary": book_summary(axes),
+            "rewards": greens, "risks": reds,
+            "cards": {"unrealized": t["unrealized"], "unrealized_pct": B.pct(t["unrealized"], t["cost"]),
+                      "realized": t["realized"], "dividends": t["dividends"], "cash": book["cash"], "cash_pct": B.pct(book["cash"], v),
+                      "est_dividends": div["next12"], "est_yield": div["yield"]}}
+
+
+TABS = {"holdings": holdings, "analysis": analysis, "valuations": valuations, "dividends": dividends, "returns": returns, "updates": updates}
 
 
 def tab(name, now=None):

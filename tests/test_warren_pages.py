@@ -221,16 +221,94 @@ class TheUpdatesTab(Base):
             self.assertNotIn(" ", i["id"])          # the page splits its button data on spaces
 
 
+class TheHoldingsTab(Base):
+    """The owner, 2026-12-01: "I want my holdings page to look like this as well
+    note the sidebar section as well" - Simply Wall St's Holdings layout."""
+
+    def test_the_snapshot_keeps_each_stocks_value_for_the_stacked_chart(self):
+        self.run_book()
+        last = self.b.load_book()["history"][-1]
+        self.assertEqual(set(last["parts"]), {"KMI", "TSLA"})
+        self.assertAlmostEqual(sum(last["parts"].values()), last["stocks"], places=1)
+
+    def test_history_keeps_every_run_for_a_month_then_one_a_day(self):
+        # Guards: 1,000 runs at 8 a day was four months - too short for 1Y and All time.
+        book = self.b.ensure_book(NOW)
+        old = [{"utc": (NOW - timedelta(days=40, hours=h)).isoformat(timespec="seconds"), "value": float(h)} for h in (1, 3, 5)]
+        new = [{"utc": (NOW - timedelta(days=2, hours=h)).isoformat(timespec="seconds"), "value": float(h)} for h in (1, 3)]
+        book["history"] = old + new
+        self.b.snapshot(book, NOW)
+        utc = [x["utc"][:10] for x in book["history"]]
+        self.assertEqual(utc.count((NOW - timedelta(days=40)).strftime("%Y-%m-%d")), 1)       # three runs that day -> its last
+        self.assertEqual(book["history"][0]["value"], 1.0)                                       # the latest of the three
+        self.assertEqual(len(book["history"]), 1 + 2 + 1)
+
+    def test_the_figures_are_the_other_tabs_figures(self):
+        self.run_book()
+        h = self.p.tab("holdings", NOW)
+        r = self.p.tab("returns", NOW)
+        self.assertEqual((h["total_return"], h["total_return_pct"]), (r["total"]["total"], r["total"]["pct"]))
+        kmi = next(x for x in h["rows"] if x["symbol"] == "KMI")
+        ret = next(x for x in r["rows"] if x["symbol"] == "KMI")
+        self.assertEqual((kmi["total"], kmi["tx"]), (ret["total"], ret["tx"]))
+        self.assertEqual(kmi["fair"], self.b.fair_values("KMI")["blend"])
+        self.assertEqual(kmi["fair_gap"], self.b.pct(kmi["fair"] - kmi["price"], kmi["price"]))
+        self.assertEqual(h["cards"]["est_dividends"], self.p.tab("dividends", NOW)["next12"])
+
+    def test_one_day_move_is_the_last_two_closes(self):
+        self.run_book()
+        self.chart_file("KMI", [["2026-11-20", 25.0], ["2026-11-21", 26.0]])
+        kmi = next(x for x in self.p.tab("holdings", NOW)["rows"] if x["symbol"] == "KMI")
+        self.assertEqual(kmi["day_pct"], 4.0)
+        self.assertEqual(kmi["day"], round(1.0 * kmi["shares"], 2))
+
+    def test_rewards_and_risks_are_warrens_green_and_red_rows(self):
+        self.run_book()
+        kmi = next(x for x in self.p.tab("holdings", NOW)["rows"] if x["symbol"] == "KMI")
+        c = self.W.latest("KMI")
+        greens = [r["check"] for st in c["steps"].values() for r in st["rows"] if r["rating"] == "Green"]
+        self.assertEqual([x["check"] for x in kmi["rewards"]], greens)
+        self.assertEqual(kmi["risks"], [])                                                       # KMI's check has no Red row
+        self.assertEqual([x["score"] for x in kmi["snowflake"]], [self.p.RATING[c["steps"][k]["rating"]] for k, _ in self.p.STEPS])
+
+    def test_no_yearly_rate_from_a_few_days(self):
+        self.run_book()
+        self.assertIsNone(self.p.tab("holdings", NOW)["annual"])
+        later = NOW + timedelta(days=200)
+        h = self.p.tab("holdings", later)
+        book = self.b.load_book()
+        v, start = self.b.value(book), self.p.start_value(book)
+        self.assertEqual(h["annual"], round(((v / start) ** (365 / h["days"]) - 1) * 100, 1))
+
+    def test_your_notes_reach_the_sidebar(self):
+        self.run_book()
+        self.W.write_json(self.W.NOTES, {"KMI": [{"id": "ab12cd34", "text": "Hold for the dividend", "when_utc": NOW.isoformat()}]})
+        kmi = next(x for x in self.p.tab("holdings", NOW)["rows"] if x["symbol"] == "KMI")
+        self.assertEqual(kmi["notes"][0]["text"], "Hold for the dividend")
+
+
 class TheDeckServesThem(unittest.TestCase):
     def test_routes_and_page(self):
         js = (ROOT / "mission-control-api" / "warren.js").read_text()
         self.assertIn("app.get('/api/warren/book/tab/:name'", js)
-        self.assertIn("['analysis', 'valuations', 'dividends', 'returns', 'updates']", js)
+        self.assertIn("['holdings', 'analysis', 'valuations', 'dividends', 'returns', 'updates']", js)
         self.assertIn("app.get('/warren-book'", (ROOT / "mission-control-api" / "server.js").read_text())
         page = (ROOT / "mission-control-api" / "public" / "warren-book.html").read_text()
-        for t in ("analysis", "valuations", "dividends", "returns", "updates"):
+        for t in ("holdings", "analysis", "valuations", "dividends", "returns", "updates"):
             self.assertIn(f"data-tab=\"{t}\"", page)
-        self.assertIn("/warren#book", page)                                                     # Holdings is the book on Warren's page
+        self.assertIn('href="/warren#book" id="panel"', page)                                    # Panel is the book view on Warren's page
+        self.assertIn("app.post('/api/warren/notes'", js)                                        # the sidebar's notes save through it
+        self.assertIn("#check=${encodeURIComponent(r.symbol)}", page)                            # Warren's full analysis
+
+    def test_warrens_page_is_the_panel_tab_and_opens_a_linked_check(self):
+        page = (ROOT / "mission-control-api" / "public" / "warren.html").read_text()
+        self.assertIn('<span class="booktab on">Panel</span>', page)
+        self.assertIn("${t('holdings', 'Holdings')}", page)
+        self.assertIn("location.hash.startsWith('#check=')", page)
+        # Bug 2026-12-01 (preview): opened from the link before /api/warren answered,
+        # open() redrew the page and put "Could not reach Warren" over the check.
+        self.assertIn("if (D) draw();", page)
+        self.assertIn("/warren-book?tab=holdings", page)                                         # the book card opens Holdings
 
 
 if __name__ == "__main__":

@@ -110,6 +110,7 @@ LOOK_AGAIN_MIN, LOOK_AGAIN_MAX = 7, 42
 PANEL_TIMEOUT = 300
 DECISIONS_KEPT = 300
 HISTORY_KEPT = 1000
+HISTORY_EVERY_RUN_DAYS = 30
 
 # The owner (2026-11-24), on the first meetings: "the three ai models are
 # basically just repeating the same things." They were: each role was told
@@ -1444,8 +1445,18 @@ def follow_up_event(sym, f, why_now):
 def snapshot(book, now):
     h = book.setdefault("history", [])
     h.append({"utc": iso(now), "value": value(book), "baseline": baseline(book), "stocks": stocks_value(book),
-              "fair": fair_total(book)})
-    book["history"] = h[-HISTORY_KEPT:]
+              "fair": fair_total(book),
+              # each stock's value, for the Holdings tab's stacked chart (owner, 2026-12-01)
+              "parts": {p["symbol"]: round(p["shares"] * (mark_of(book, p["symbol"]) or 0), 2) for p in book["positions"]}})
+    # Every run for a month, then the day's last run: the Holdings chart reads a
+    # day's value, and 1,000 runs at 8 a day were only four months of it.
+    cut = iso(now - timedelta(days=HISTORY_EVERY_RUN_DAYS))
+    h = sorted(h, key=lambda x: x["utc"])
+    old, recent = [x for x in h if x["utc"] < cut], [x for x in h if x["utc"] >= cut]
+    last_of_day = {}
+    for x in old:
+        last_of_day[x["utc"][:10]] = x
+    book["history"] = (sorted(last_of_day.values(), key=lambda x: x["utc"]) + recent)[-HISTORY_KEPT:]
 
 
 # ------------------------------------------------------------------ ideas

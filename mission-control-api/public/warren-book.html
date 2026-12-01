@@ -5,10 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0a0f1a">
 <title>Warren - Paper book</title>
-<!-- Warren's paper book, its five tabs (owner, 2026-12-01, from the
+<!-- Warren's paper book, its six tabs (owner, 2026-12-01, from the
      canvas mocks). Every figure is worked out by scripts/warren-pages.py
      and arrives through /api/warren/book/tab/<name>; this page only draws.
-     Holdings is the book view on Warren's own page (/warren#book). -->
+     Panel (meetings, trades, follow-ups, watchlist) is the book view on
+     Warren's own page (/warren#book). -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&display=swap" rel="stylesheet">
 <style>
@@ -50,7 +51,7 @@
 </head>
 <body>
 <main><div id="head"></div>
-<nav class="tabs" id="tabs" aria-label="Paper book tabs"><a href="/warren#book" id="holdings">Holdings</a><a href="?tab=analysis" data-tab="analysis">Analysis</a><a href="?tab=valuations" data-tab="valuations">Valuations</a><a href="?tab=dividends" data-tab="dividends">Dividends</a><a href="?tab=returns" data-tab="returns">Returns</a><a href="?tab=updates" data-tab="updates">Updates<span class="badge" id="unread" hidden></span></a></nav>
+<nav class="tabs" id="tabs" aria-label="Paper book tabs"><a href="?tab=holdings" data-tab="holdings">Holdings</a><a href="?tab=analysis" data-tab="analysis">Analysis</a><a href="?tab=valuations" data-tab="valuations">Valuations</a><a href="?tab=dividends" data-tab="dividends">Dividends</a><a href="?tab=returns" data-tab="returns">Returns</a><a href="?tab=updates" data-tab="updates">Updates<span class="badge" id="unread" hidden></span></a><a href="/warren#book" id="panel" title="The panel's meetings, trades, follow-ups and watchlist">Panel</a></nav>
 <div id="app" style="display:flex;flex-direction:column;gap:26px"><div class="muted">Loading...</div></div></main>
 <script src="/shared/busy.js"></script>
 <script>
@@ -63,12 +64,13 @@ const sgnPct = (v, d = 1) => v == null ? '-' : (v > 0 ? '+' : '') + Number(v).to
 const tone = v => v == null || Math.abs(v) < 0.005 ? 'm' : v > 0 ? 'g' : 'r';
 const EMBED = new URLSearchParams(location.search).get('embed') === '1';
 if (EMBED) document.body.classList.add('embed');
-const TABS = [['analysis', 'Analysis'], ['valuations', 'Valuations'], ['dividends', 'Dividends'], ['returns', 'Returns'], ['updates', 'Updates']];
+const TABS = [['holdings', 'Holdings'], ['analysis', 'Analysis'], ['valuations', 'Valuations'], ['dividends', 'Dividends'], ['returns', 'Returns'], ['updates', 'Updates']];
 let TAB = new URLSearchParams(location.search).get('tab');
-if (!TABS.some(t => t[0] === TAB)) TAB = 'analysis';
+if (!TABS.some(t => t[0] === TAB)) TAB = 'holdings';
 const DATA = {};
 const UI = { chart: {}, axis: 0, div: 'sector', risk: 'vol', basis: 'blend', range: 252, hover: null, hMode: 0, hSel: null, fMode: 0, fSel: null,
-  cal: 0, open: null, qopen: null, filter: 'All', more: {} };
+  cal: 0, open: null, qopen: null, filter: 'All', more: {},
+  hview: 'value', hrange: 'all', stacked: 0, hsort: 'value', stab: 'overview', hh: null };
 
 async function load(tab, force) {
   if (!DATA[tab] || force) {
@@ -86,7 +88,7 @@ function go(tab) {
   window.scrollTo({ top: 0 });
 }
 
-function header(h) {
+function header(h, small) {
   if (!h) return '';
   const today = h.today == null ? '' : `<span class="pill ${h.today >= 0 ? 'G' : 'R'}" style="font-size:14px;padding:5px 12px">${h.today >= 0 ? '▲' : '▼'} ${usd(Math.abs(h.today))} · ${Math.abs(h.today_pct).toFixed(1)}% today</span>`;
   const card = (k, v) => `<div class="stat" style="padding:12px 16px"><div class="k">${k}</div><div class="${tone(v)}" style="font-size:20px;font-weight:700;margin-top:4px">${sgnPct(v)}</div></div>`;
@@ -94,11 +96,11 @@ function header(h) {
     <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center">
       <div style="display:flex;gap:10px;align-items:center"><a class="btn" href="/warren${EMBED ? '?embed=1' : ''}" style="min-height:36px;padding:0 12px;font-size:13px">&larr; Warren</a><span class="k" style="color:#c5cfdd">Paper book</span><span class="pill Y" style="font-size:11px">Paper money</span></div>
       <span class="muted" style="font-size:13px">Since ${esc(h.started)}</span></div>
-    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:20px">
+    ${small ? '' : `    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:20px">
       <div><div style="display:flex;align-items:baseline;gap:14px;flex-wrap:wrap"><span class="num" style="font-family:'Source Serif 4',Georgia,serif;font-size:44px;font-weight:700;color:#f8fafc;letter-spacing:-.02em">${usd(h.value)}</span>${today}</div>
         <div class="muted" style="font-size:14px;margin-top:6px">${h.stocks} stocks · ${usd(h.cash)} paper cash</div></div>
       <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;flex:0 1 380px;min-width:0">${card('Book', h.since)}${card('Your holdings', h.baseline_since)}${card('S&amp;P 500', h.spy_since)}</div>
-    </div>
+    </div>`}
   </header>`;
 }
 
@@ -108,11 +110,11 @@ function draw() {
   if (!d) body = '<div class="muted">Loading...</div>';
   else if (d.error) body = `<div class="card">Could not read this tab: ${esc(d.error)}</div>`;
   else if (d.started === false) body = '<div class="card">The paper book has not started yet - it starts on its first timer run.</div>';
-  else body = ({ analysis: drawAnalysis, valuations: drawValuations, dividends: drawDividends, returns: drawReturns, updates: drawUpdates })[TAB](d);
-  $('head').innerHTML = header(d && d.header);
+  else body = ({ holdings: drawHoldings, analysis: drawAnalysis, valuations: drawValuations, dividends: drawDividends, returns: drawReturns, updates: drawUpdates })[TAB](d);
+  $('head').innerHTML = header(d && d.header, TAB === 'holdings');   // Holdings shows its own figures
   $('app').innerHTML = body;
   document.querySelectorAll('#tabs [data-tab]').forEach(a => { a.classList.toggle('on', a.dataset.tab === TAB); if (EMBED) a.href = `?tab=${a.dataset.tab}&embed=1`; });
-  if (EMBED) $('holdings').href = '/warren?embed=1#book';
+  if (EMBED) $('panel').href = '/warren?embed=1#book';
   const unread = DATA.updates && DATA.updates.items ? DATA.updates.items.filter(i => i.unread).length : 0;
   $('unread').hidden = !unread; $('unread').textContent = unread;
   const on = document.querySelector('#tabs .on'); if (on) $('tabs').scrollLeft = Math.max(0, on.offsetLeft - 24);   // the open tab in view on a phone
@@ -126,10 +128,22 @@ function wire() {
     const val = isNaN(Number(v)) || v === '' ? v : Number(v);
     if (k.includes('.')) UI.chart[k.split('.')[1]] = val; else UI[k] = (k === 'open' || k === 'qopen') && cur === val ? null : val;
     if (k === 'range') UI.hover = null;
+    if (k === 'hrange' || k === 'stacked' || k === 'hview') UI.hh = null;
     if (k === 'hMode') UI.hSel = null;
     if (k === 'fMode') UI.fSel = null;
     draw();
   });
+  document.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => { UI.sel = b.dataset.pick || null; UI.stab = 'overview'; draw(); });
+  document.querySelectorAll('[data-note]').forEach(b => b.onclick = () => { const [a, id] = b.dataset.note.split(' '); note(a, id); });
+  const hp = $('hplot');
+  if (hp) {   // read any day on the Holdings chart, like the Valuations one
+    const n = Number(hp.dataset.n);
+    const move = e => { const b = hp.getBoundingClientRect(), x = (e.clientX - b.left) / b.width * 1010; UI.hh = Math.max(0, Math.min(n - 1, Math.round((x - 70) / 930 * (n - 1)))); draw(); };
+    hp.onpointermove = move; hp.onclick = move;
+    hp.onpointerleave = () => { UI.hh = null; draw(); };
+    hp.onkeydown = e => { if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return; e.preventDefault();
+      const h = UI.hh == null ? n - 1 : UI.hh; UI.hh = Math.max(0, Math.min(n - 1, h + (e.key === 'ArrowLeft' ? -1 : 1))); draw(); $('hplot').focus(); };
+  }
   const plot = $('vplot');
   if (plot) {
     const move = e => { const b = plot.getBoundingClientRect(); const n = Number(plot.dataset.n); UI.hover = Math.max(0, Math.min(n - 1, Math.round((e.clientX - b.left) / b.width * 1100 / 1008 * (n - 1)))); draw(); };
@@ -151,6 +165,168 @@ function wire() {
   });
 }
 const seg = (key, opts, cur) => `<div class="seg" role="group">${opts.map(([v, l]) => `<button data-ui="${key}=${v}" class="${String(v) === String(cur) ? 'on' : ''}" aria-pressed="${String(v) === String(cur)}">${l}</button>`).join('')}</div>`;
+
+// ------------------------------------------------------------- Holdings
+// The owner, 2026-12-01: "I want my holdings page to look like this as well
+// note the sidebar section as well" - Simply Wall St's Holdings layout. The
+// panel's meetings and trades moved to their own tab (Panel, /warren#book).
+const LAYER = ['#22c55e', '#60a5fa', '#f5b942', '#a78bfa', '#f472b6', '#34d399', '#fb923c', '#22d3ee', '#facc15', '#c084fc', '#4ade80', '#e879f9'];
+const bigUsd = v => v == null ? '-' : Math.abs(v) >= 1e12 ? '$' + (v / 1e12).toFixed(2) + 't' : Math.abs(v) >= 1e9 ? '$' + (v / 1e9).toFixed(2) + 'b' : Math.abs(v) >= 1e6 ? '$' + (v / 1e6).toFixed(1) + 'm' : usd(v, 0);
+function flake(axes, size, labels) {
+  // a stock's (or the book's) six steps, out of 6: the shape's colour is its average
+  const N = axes.length, c = size / 2, R = size * (labels ? 0.4 : 0.44);
+  const pt = (i, r) => { const a = -Math.PI / 2 + i * 2 * Math.PI / N; return [c + Math.cos(a) * r, c + Math.sin(a) * r]; };
+  const ring = r => axes.map((_, i) => pt(i, r).map(v => v.toFixed(1)).join(',')).join(' ');
+  const sc = axes.filter(a => a.score != null), avg = sc.length ? sc.reduce((x, a) => x + a.score, 0) / sc.length : null;
+  const col = avg == null ? '#64748b' : avg >= 4 ? '#22c55e' : avg >= 2.5 ? '#f5b942' : '#ef4444';
+  const shape = axes.map((a, i) => pt(i, Math.max((a.score || 0) / 6, 0.08) * R).map(v => v.toFixed(1)).join(',')).join(' ');
+  const pad = labels ? Math.round(size * 0.12) : 0;   // room for the step names either side
+  return `<svg viewBox="${-pad} 0 ${size + 2 * pad} ${size}" ${labels ? `width="100%" style="display:block;margin:0 auto;max-width:${size + 2 * pad}px"` : `width="${size}" height="${size}" style="flex:none"`} role="img" aria-label="${axes.map(a => `${a.label} ${a.score ?? 'no score'} of 6`).join(', ')}">
+    <polygon points="${ring(R)}" fill="#0e1524" stroke="#26334a"/>${labels ? `<polygon points="${ring(R * 0.66)}" fill="none" stroke="#26334a"/><polygon points="${ring(R * 0.33)}" fill="none" stroke="#26334a"/>` : ''}
+    ${avg == null ? '' : `<polygon points="${shape}" fill="${col}" fill-opacity=".55" stroke="${col}" stroke-width="${labels ? 2.5 : 1.5}" stroke-linejoin="round"/>`}
+    ${labels ? axes.map((a, i) => { const [x, y] = pt(i, R + 14); return `<text x="${x}" y="${y + 4}" text-anchor="middle" font-family="Inter" font-size="${size > 300 ? 13 : 10}" font-weight="600" letter-spacing=".06em" fill="#9aa8bd">${esc(a.label.toUpperCase())}</text>`; }).join('') : ''}</svg>`;
+}
+function inRange(chart, r) {
+  if (r === 'all' || !chart.length) return chart;
+  const last = chart[chart.length - 1].date, y = Number(last.slice(0, 4));
+  const from = r === 'ytd' ? `${y}-01-01` : (() => { const d = new Date(last + 'T00:00:00Z'); d.setUTCMonth(d.getUTCMonth() - { '1m': 1, '3m': 3, '1y': 12 }[r]); return d.toISOString().slice(0, 10); })();
+  return chart.filter(x => x.date >= from);
+}
+function valueChart(d) {
+  const H = inRange(d.chart, UI.hrange), n = H.length;
+  if (n < 2) return `<div class="muted" style="padding:40px 0;text-align:center">The chart fills in as the book runs - it records its value every run${n ? `, starting ${esc(H[0].date)}` : ''}.</div>`;
+  const syms = d.rows.map(r => r.symbol);
+  const layers = UI.stacked ? ['Cash'].concat(syms).concat(['Stocks, before each was recorded']) : null;
+  const val = (x, k) => k === 'Cash' ? x.value - (x.stocks ?? x.value) : k === 'Stocks, before each was recorded' ? (x.parts ? 0 : (x.stocks ?? 0)) : ((x.parts || {})[k] || 0);
+  const hi = Math.max(...H.map(x => x.value), d.put_in) * 1.06, lo = 0;
+  const X = i => 70 + i * 930 / (n - 1), Y = v => 250 - (v - lo) / (hi - lo) * 230;
+  const g = niceTicks(lo, hi).filter(v => v > 0);
+  let paths = '';
+  if (layers) {
+    const base = H.map(() => 0);
+    layers.forEach((k, li) => {
+      const top = H.map((x, i) => base[i] + val(x, k));
+      if (top.every((t, i) => t === base[i])) return;
+      const up = top.map((t, i) => `${X(i).toFixed(1)},${Y(t).toFixed(1)}`).join(' L'), down = base.map((b, i) => `${X(i).toFixed(1)},${Y(b).toFixed(1)}`).reverse().join(' L');
+      paths += `<path d="M${up} L${down} Z" fill="${k === 'Cash' ? '#475569' : k.startsWith('Stocks,') ? '#334155' : LAYER[(li - 1) % LAYER.length]}" fill-opacity=".85"><title>${esc(k)}</title></path>`;
+      top.forEach((t, i) => base[i] = t);
+    });
+  } else {
+    const line = H.map((x, i) => `${i ? 'L' : 'M'}${X(i).toFixed(1)} ${Y(x.value).toFixed(1)}`).join(' ');
+    paths = `<defs><linearGradient id="hv" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#22c55e" stop-opacity=".35"/><stop offset="1" stop-color="#22c55e" stop-opacity="0"/></linearGradient></defs>
+      <path d="${line} L1000 250 L70 250 Z" fill="url(#hv)"/><path d="${line}" fill="none" stroke="#22c55e" stroke-width="2.5"/>`;
+  }
+  const h = UI.hh == null || UI.hh >= n ? n - 1 : UI.hh, cur = H[h];
+  const tip = `<div class="tip" style="left:${X(h) / 10.2}%;transform:translateX(${X(h) > 640 ? 'calc(-100% - 14px)' : '14px'})" aria-live="polite"><div class="muted" style="font-size:12px">${esc(cur.date)}</div>
+      <div style="display:flex;justify-content:space-between;gap:18px;margin-top:6px"><span>Book</span><b class="num">${usd(cur.value)}</b></div>
+      ${UI.stacked && cur.parts ? Object.entries(cur.parts).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<div style="display:flex;justify-content:space-between;gap:18px;font-size:13px"><span class="muted">${esc(k)}</span><span class="num">${usd(v)}</span></div>`).join('') : ''}
+      <div class="${tone(cur.value - d.put_in)}" style="margin-top:6px;font-weight:700;font-size:13px">${sgnUsd(cur.value - d.put_in)} since it began</div></div>`;
+  return `<div class="scroll"><div id="hplot" data-n="${n}" tabindex="0" role="group" aria-label="The book's value by day. Arrow keys move day by day." style="position:relative;min-width:560px;cursor:crosshair;touch-action:pan-y">
+    <svg viewBox="0 0 1010 280" style="width:100%;height:auto;display:block" aria-hidden="true">
+      ${g.map(v => `<line x1="70" y1="${Y(v)}" x2="1000" y2="${Y(v)}" stroke="#1f2a3d"/><text x="0" y="${Y(v) + 4}" font-family="Inter" font-size="12" fill="#8a98ad">${bigUsd(v)}</text>`).join('')}
+      <line x1="70" y1="250" x2="1000" y2="250" stroke="#2a3850"/>${paths}
+      <line x1="70" y1="${Y(d.put_in)}" x2="1000" y2="${Y(d.put_in)}" stroke="#e5e9f0" stroke-opacity=".7" stroke-width="1.5" stroke-dasharray="6 5"/>
+      <line x1="${X(h)}" y1="10" x2="${X(h)}" y2="250" stroke="#e5e9f0" stroke-opacity=".45"/><circle cx="${X(h)}" cy="${Y(cur.value)}" r="5" fill="#22c55e" stroke="#121a2b" stroke-width="2"/>
+      ${[0, Math.floor((n - 1) / 2), n - 1].map(i => `<text x="${X(i)}" y="272" text-anchor="middle" font-family="Inter" font-size="12" fill="#8a98ad">${H[i].date}</text>`).join('')}</svg>${tip}</div></div>`;
+}
+function drawHoldings(d) {
+  const mobile = matchMedia('(max-width: 900px)').matches;
+  if (UI.sel === undefined) UI.sel = mobile || !d.rows.length ? null : d.rows[0].symbol;
+  const h = d.header, unread = (DATA.updates && DATA.updates.items || []).length;
+  const stat = (big, label, sub, t) => `<div style="border-left:2px solid #2a3850;padding:0 14px 0 16px;min-width:0"><div class="num ${t || ''}" style="font-family:'Source Serif 4',Georgia,serif;font-size:28px;font-weight:700;color:${t ? '' : '#f8fafc'}">${big}</div><div class="muted" style="font-size:14px">${label} ${sub || ''}</div></div>`;
+  const tabsTop = seg('hview', [['value', 'Value over time'], ['perf', 'Performance vs market']], UI.hview);
+  const ranges = seg('hrange', [['1m', '1M'], ['3m', '3M'], ['ytd', 'YTD'], ['1y', '1Y'], ['all', 'All time']], UI.hrange);
+  const top = `<section class="card" style="flex:999 1 620px;min-width:0">${tabsTop}
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px 0;margin-top:24px">
+      ${stat(usd(h.value), 'Total value', `· ${d.rows.length} holding${d.rows.length === 1 ? '' : 's'}`)}
+      ${stat(h.today == null ? '-' : sgnUsd(h.today), '1D returns', h.today_pct == null ? '' : `<b class="${tone(h.today_pct)}">${sgnPct(h.today_pct)}</b>`)}
+      ${stat(sgnUsd(d.total_return), 'Total returns', `<b class="${tone(d.total_return_pct)}">${sgnPct(d.total_return_pct)}</b>`)}
+      ${stat(d.annual == null ? '-' : sgnPct(d.annual), 'Annualised', d.annual == null ? `<br><span style="font-size:12px">shows after ${d.annual_after} days; ${d.days} so far</span>` : '')}</div>
+    ${UI.hview === 'value' ? `<div style="display:flex;justify-content:space-between;align-items:flex-end;gap:14px;flex-wrap:wrap;margin:24px 0 10px">
+        <div style="display:flex;gap:30px;flex-wrap:wrap"><div><div style="font-size:14px;color:#c5cfdd"><span style="display:inline-block;width:14px;height:3px;background:#22c55e;vertical-align:middle"></span> Book value</div><div class="g num" style="font-size:22px;font-weight:600">${usd(h.value)}</div></div>
+          <div><div style="font-size:14px;color:#c5cfdd"><span style="display:inline-block;width:14px;border-top:2px dashed #e5e9f0;vertical-align:middle"></span> It began at</div><div class="num" style="font-size:22px;font-weight:600">${usd(d.put_in)}</div></div></div>${ranges}</div>
+      ${valueChart(d)}
+      <div style="margin-top:12px">${seg('stacked', [[0, 'Combined'], [1, 'Stacked']], UI.stacked)}</div>`
+      : `<div style="margin-top:20px">${pctChart(d.lines)}</div><div style="display:flex;gap:20px;font-size:13px;color:#c5cfdd;flex-wrap:wrap"><span><span style="display:inline-block;width:14px;height:3px;background:#22c55e;vertical-align:middle"></span> Paper book</span><span><span style="display:inline-block;width:14px;height:3px;background:#60a5fa;vertical-align:middle"></span> Your holdings left alone</span><span><span style="display:inline-block;width:14px;border-top:2px dashed #64748b;vertical-align:middle"></span> S&amp;P 500</span></div>`}</section>`;
+  const snow = `<section class="card" style="flex:1 1 330px;display:flex;flex-direction:column;align-items:center;text-align:center"><h2 class="h2" style="align-self:flex-start">Book snowflake</h2>
+    <div style="margin:10px 0;width:100%;text-align:center">${flake(d.snowflake, 300, true)}</div><p style="margin:0;color:#c5cfdd">${esc(d.summary)}</p>
+    <div style="display:flex;gap:10px;align-items:center;margin-top:auto;padding-top:20px;align-self:stretch;flex-wrap:wrap"><span class="muted">${d.rows.length} holdings</span>
+      <span class="pill R" style="font-size:14px;padding:6px 12px" title="Red rows in Warren's checks">⚠ ${d.risks} risks</span><span class="pill G" style="font-size:14px;padding:6px 12px" title="Green rows in Warren's checks">★ ${d.rewards} rewards</span></div></section>`;
+  const C = d.cards;
+  const card = (label, v, sub, t, tip) => `<div class="stat" style="flex:1 1 190px;border-left:3px solid ${t === 'r' ? '#ef4444' : t === 'g' ? '#22c55e' : '#2a3850'}" title="${esc(tip)}"><div class="muted" style="font-size:14px">${label}</div><div class="num" style="font-size:26px;font-weight:700;margin-top:6px">${v}</div><div class="${t || 'muted'}" style="font-size:13px">${sub}</div></div>`;
+  const cards = `<div style="display:flex;flex-wrap:wrap;gap:12px">
+    ${card('Unrealized returns', sgnUsd(C.unrealized), sgnPct(C.unrealized_pct) + ' on cost', tone(C.unrealized), 'Stocks still held, against what was paid - your average prices for the copied ones')}
+    ${card('Realized returns', sgnUsd(C.realized), 'from the panel\'s sells', tone(C.realized), 'Gains or losses locked in by sells')}
+    ${card('Dividends', sgnUsd(C.dividends), 'paid to the book', tone(C.dividends), 'Paid on the ex-dividend date')}
+    ${card('Paper cash', usd(C.cash), C.cash_pct + '% of the book', '', 'Cash the panel has not spent')}
+    ${card('Estimated dividends', usd(C.est_dividends) + '<span class="muted" style="font-size:16px"> /yr</span>', C.est_yield + '% yield', 'g', 'Next 12 months, from each company\'s usual timing')}</div>`;
+  const K = UI.hsort, rows = d.rows.slice().sort((a, b) => K === 'symbol' ? a.symbol.localeCompare(b.symbol) : (b[K] ?? -1e18) - (a[K] ?? -1e18));
+  const head = (k, l, right) => `<button data-ui="hsort=${k}" aria-pressed="${K === k}" style="background:none;border:0;color:${K === k ? '#f8fafc' : '#8a98ad'};font:inherit;font-size:13px;cursor:pointer;padding:0;text-align:${right ? 'right' : 'left'};text-decoration:underline dotted #3b4a63">${K === k ? '↓ ' : ''}${l}</button>`;
+  const cols = 'grid-template-columns:minmax(170px,1.4fr) minmax(110px,1fr) minmax(100px,.9fr) minmax(90px,.8fr) minmax(100px,.9fr) minmax(100px,.9fr)';
+  const tr = r => `<button data-pick="${esc(r.symbol)}" aria-pressed="${UI.sel === r.symbol}" style="display:grid;${cols};gap:12px;align-items:center;width:100%;background:${UI.sel === r.symbol ? '#1a2540' : '#121a2b'};border:1px solid ${UI.sel === r.symbol ? '#3b4a63' : '#1f2a3d'};border-radius:16px;padding:16px 20px;color:inherit;font:inherit;text-align:left;cursor:pointer;margin-top:8px">
+      <span style="display:flex;align-items:center;gap:12px;min-width:0">${flake(r.snowflake, 46)}<span style="min-width:0"><b class="y">${esc(r.symbol)}</b><br><span class="muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block">${esc(r.name)}</span></span></span>
+      <span class="num"><b>${usd(r.price)}</b><br><span class="${r.fair_gap == null ? 'm' : r.fair_gap >= 0 ? 'g' : 'r'}" style="font-size:13px">${r.fair_gap == null ? 'no value yet' : Math.abs(r.fair_gap).toFixed(1) + '% ' + (r.fair_gap >= 0 ? 'undervalued' : 'overvalued')}</span></span>
+      <span class="num">${r.fair ? usd(r.fair) : '-'}</span>
+      <span class="num"><b class="${tone(r.day_pct)}">${sgnPct(r.day_pct)}</b><br><span class="muted" style="font-size:13px">${sgnUsd(r.day)}</span></span>
+      <span class="num"><b class="${tone(r.total)}">${sgnPct(r.total_pct)}</b><br><span class="muted" style="font-size:13px">${sgnUsd(r.total)}</span></span>
+      <span class="num"><b>${usd(r.value)}</b><br><span class="muted" style="font-size:13px">${usd(r.cost)}</span></span></button>`;
+  const table = `<section style="flex:999 1 640px;min-width:0"><div style="display:flex;align-items:center;gap:12px"><h2 class="h2">Holdings</h2><span class="pill" style="background:#1f2a3d;color:#c5cfdd;font-size:14px">${d.rows.length}</span></div>
+    <div class="scroll"><div style="min-width:760px"><div style="display:grid;${cols};gap:12px;padding:16px 20px 4px">${head('symbol', 'Symbol')}${head('price', 'Last price')}${head('fair', 'Warren’s value')}${head('day_pct', '1D % return')}${head('total_pct', 'Total return')}${head('value', 'Value / cost')}</div>
+      ${rows.map(tr).join('') || '<div class="muted" style="padding:20px">No stocks - all cash.</div>'}</div></div></section>`;
+  const r = d.rows.find(x => x.symbol === UI.sel);
+  const side = r ? sidebar(r, mobile) : '';
+  return `<div style="display:flex;flex-wrap:wrap;gap:26px">${top}${snow}</div>${cards}
+    <div style="display:flex;gap:26px;align-items:flex-start">${table}${side && !mobile ? side : ''}</div>${side && mobile ? side : ''}`;
+}
+function sidebar(r, mobile) {
+  const T = UI.stab;
+  const up = (i, short) => `<div style="display:flex;gap:14px;padding:14px 0;border-top:1px solid #1f2a3d"><span style="width:40px;height:40px;border-radius:10px;flex:none;background:${{ 'Risks': '#7f1d1d', 'Live news': '#78350f', 'Panel trades': '#1e3a8a', 'Dividends': '#14532d' }[i.cat] || '#1f2a3d'}"></span>
+      <div style="min-width:0"><div class="muted" style="font-size:13px">${esc(i.cat)} · ${esc((i.utc || '').slice(0, 10))}</div><div style="font-weight:600;margin-top:2px">${esc(i.title)}</div>
+      ${i.body ? `<div class="muted" style="font-size:14px;margin-top:4px">${esc(short && i.body.length > 140 ? i.body.slice(0, 140) + '...' : i.body)}</div>` : ''}
+      ${i.act && !short ? `<div style="font-size:13px;margin-top:6px"><span class="k" style="color:#93c5fd">${esc(i.act_tag)}</span> ${esc(i.act)}</div>` : ''}</div></div>`;
+  const box = (title, inner, extra) => `<div style="background:#0e1524;border:1px solid #1f2a3d;border-radius:16px;padding:18px;margin-top:14px"><div style="display:flex;justify-content:space-between;align-items:center"><span style="font-weight:600;color:#c5cfdd">${title}</span>${extra || ''}</div>${inner}</div>`;
+  const notesBox = (all) => {
+    const ns = r.notes || [];
+    const list = (all ? ns : ns.slice(-2)).slice().reverse().map(n => `<div style="padding:12px 0;border-top:1px solid #1f2a3d"><div style="white-space:pre-wrap;font-size:14px">${esc(n.text)}</div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px"><span class="muted" style="font-size:12px">${esc((n.edited_utc || n.when_utc || '').slice(0, 10))}${n.edited_utc ? ' (edited)' : ''}</span>${all ? `<button class="btn" style="min-height:34px;padding:0 12px;font-size:13px" data-note="remove ${esc(n.id)}">Delete</button>` : ''}</div></div>`).join('');
+    return `${list}<textarea id="note-text" rows="3" maxlength="4000" placeholder="Why you hold it, what would make you sell..." style="width:100%;margin-top:12px;background:#121a2b;border:1px solid #26334a;border-radius:10px;color:#e5e9f0;font:inherit;font-size:14px;padding:10px"></textarea>
+      <button class="btn" data-note="add" style="width:100%;justify-content:center;margin-top:8px">✎ Add note</button><div id="note-msg" class="r" style="font-size:13px;margin-top:6px"></div>`;
+  };
+  const tg = r.target;
+  const fig = (l, v) => `<div><div class="muted" style="font-size:13px">${l}</div><div class="num" style="font-size:18px;font-weight:600;margin-top:2px">${v}</div></div>`;
+  const overview = box('Important updates', (r.updates.slice(0, 2).map(i => up(i, true)).join('') || '<div class="muted" style="padding-top:10px">Nothing in the last 14 days.</div>'), r.updates.length > 2 ? `<button data-ui="stab=updates" style="background:none;border:0;color:#c5cfdd;text-decoration:underline;font:inherit;font-size:13px;cursor:pointer">View all ${r.updates.length}</button>` : '')
+    + box('My notes', notesBox(false), '<span class="muted" style="font-size:12px">saved with Warren\'s check</span>')
+    + box('Snowflake analysis', `<div style="display:flex;flex-wrap:wrap;justify-content:center;gap:16px;align-items:center;margin-top:10px"><div style="flex:1 1 170px;min-width:0"><div style="font-size:15px">${r.decision ? `<span class="pill ${r.decision === 'Buy' ? 'G' : r.decision === 'Skip' ? 'R' : 'Y'}">${esc(r.decision)}</span> ` : ''}${esc(r.decision_why || 'No Warren check yet.')}</div>
+        <div class="muted" style="font-size:13px;margin-top:14px">Market cap</div><div style="font-size:20px;font-weight:600">${bigUsd(r.market_cap)}</div></div>${flake(r.snowflake, 170, true)}</div>
+      <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:16px">${fig('Fwd P/E', r.pe_forward != null ? r.pe_forward + 'x' : '-')}${fig('P/S', r.ps != null ? r.ps + 'x' : '-')}${fig('EPS growth', r.eps_growth != null ? sgnPct(r.eps_growth) : '-')}${fig('Div. yield', r.yield != null ? r.yield + '%' : 'n/a')}</div>
+      <div class="muted" style="font-size:13px;margin-top:16px">Average 1-year price target</div>
+      <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap"><span class="num" style="font-size:20px;font-weight:600">${tg ? usd(tg.avg) : '-'}</span>${tg ? `<span class="muted" style="font-size:13px">${usd(tg.low)} - ${usd(tg.high)} · ${tg.buy} buy, ${tg.hold} hold, ${tg.sell} sell</span>` : '<span class="muted" style="font-size:13px">from Nasdaq, fetched once a day</span>'}</div>
+      <div class="muted" style="font-size:12px;margin-top:10px">Warren checked it ${esc(r.checked || 'never')}.</div>`)
+    + box('Rewards', r.rewards.length ? r.rewards.slice(0, 6).map(x => `<div style="display:flex;gap:10px;margin-top:12px;font-size:14px"><b class="g">★</b><span><b>${esc(x.check)}</b> <span style="color:#c5cfdd">${esc(x.answer)}</span></span></div>`).join('') : '<div class="muted" style="margin-top:10px">No Green rows.</div>', '<span class="muted" style="font-size:12px">Green in Warren\'s check</span>')
+    + box('Risk analysis', r.risks.length ? r.risks.map(x => `<div style="display:flex;gap:10px;margin-top:12px;font-size:14px"><b class="r">!</b><span><b>${esc(x.check)}</b> <span style="color:#c5cfdd">${esc(x.answer)}</span></span></div>`).join('') : '<div class="muted" style="margin-top:10px">No Red rows.</div>', '<span class="muted" style="font-size:12px">Red in Warren\'s check</span>')
+    + `<a class="btn" href="/warren${EMBED ? '?embed=1' : ''}#check=${encodeURIComponent(r.symbol)}" style="width:100%;justify-content:center;margin-top:16px;background:#f5b942;color:#1a1204;border-color:#f5b942;font-weight:700">Warren's full analysis →</a>`;
+  const sh = v => Number(v).toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
+  const holding = box('This holding', `<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:12px">${fig('Shares', sh(r.shares))}${fig('Average cost', r.avg_cost != null ? usd(r.avg_cost) : '-')}${fig('Value', usd(r.value))}${fig('Cost', usd(r.cost))}
+      ${fig('Unrealized', `<span class="${tone(r.unrealized)}">${sgnUsd(r.unrealized)}</span>`)}${fig('Realized', `<span class="${tone(r.realized)}">${sgnUsd(r.realized)}</span>`)}${fig('Dividends', sgnUsd(r.dividends))}${fig('Share of the book', r.weight + '%')}
+      ${fig('Est. dividends a year', r.est_dividends != null ? usd(r.est_dividends) : '-')}${fig('Held since', esc(r.since || '-'))}</div>`)
+    + box('Transactions', r.tx.slice().reverse().map(t => `<div style="display:flex;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid #1f2a3d;font-size:14px"><span><b class="${t.kind === 'Sell' ? 'r' : t.kind === 'Start' ? '' : 'g'}">${t.kind === 'Start' ? 'Start (copy)' : t.kind}</b> <span class="muted">${esc((t.utc || '').slice(0, 10))}</span><br><span class="muted" style="font-size:13px">${esc(t.why || '')}</span></span>
+      <span class="num" style="text-align:right">${sh(t.shares)} @ ${t.price != null ? usd(t.price) : '-'}<br><span class="${t.cash == null ? 'muted' : tone(t.cash)}">${t.cash == null ? 'copied' : sgnUsd(t.cash)}</span></span></div>`).join('') || '<div class="muted">None.</div>');
+  const body = { overview, holding, updates: box(`Updates on ${esc(r.symbol)}`, r.updates.map(i => up(i, false)).join('') || '<div class="muted" style="padding-top:10px">Nothing in the last 14 days.</div>'), notes: box('My notes', notesBox(true)) }[T] || overview;
+  const tabs = [['overview', 'Overview'], ['holding', 'Holding'], ['updates', 'Updates'], ['notes', 'Notes']].map(([k, l]) => `<button data-ui="stab=${k}" aria-pressed="${T === k}" style="background:none;border:0;border-bottom:2px solid ${T === k ? '#f5b942' : 'transparent'};color:${T === k ? '#f8fafc' : '#9aa8bd'};font:inherit;font-size:15px;padding:12px 2px;cursor:pointer">${l}</button>`).join('');
+  return `<aside aria-label="${esc(r.symbol)}" style="${mobile ? 'position:fixed;inset:0;z-index:20;overflow-y:auto;background:#0a0f1a;padding:16px' : 'flex:0 0 400px;position:sticky;top:12px;max-height:calc(100vh - 24px);overflow-y:auto'}">
+    <div class="card" style="padding:22px"><div style="display:flex;gap:14px;align-items:center"><div class="pill ${r.fair_gap == null ? '' : r.fair_gap >= 0 ? 'G' : 'R'}" style="width:52px;height:52px;border-radius:12px;display:flex;align-items:center;justify-content:center;flex:none;font-size:13px">${esc(r.symbol.slice(0, 4))}</div>
+      <div style="flex:1;min-width:0"><div><b class="y" style="font-size:18px">${esc(r.symbol)}</b> <span class="num" style="font-size:18px">${usd(r.price)}</span></div><div class="muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(r.name)}</div></div>
+      <button data-pick="" aria-label="Close" class="btn" style="min-height:40px;padding:0 12px">✕</button></div>
+    <div style="display:flex;gap:22px;border-bottom:1px solid #1f2a3d;margin-top:14px;overflow-x:auto">${tabs}</div>${body}</div></aside>`;
+}
+async function note(action, id) {
+  const text = action === 'add' ? ($('note-text').value || '').trim() : '';
+  if (action === 'add' && !text) { $('note-msg').textContent = 'Write the note first.'; return; }
+  const res = await fetch('/api/warren/notes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ symbol: UI.sel, action, id, text }) });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) { $('note-msg').textContent = j.error || 'Could not save the note.'; return; }
+  load('holdings', true);
+}
 
 // ------------------------------------------------------------- Analysis
 function niceTicks(lo, hi) {
@@ -426,8 +602,8 @@ function drawDividends(d) {
 }
 
 // ------------------------------------------------------------- Returns
-function drawReturns(d) {
-  const L = d.lines, n = L.length;
+function pctChart(L) {
+  const n = L.length;
   let chart = '<div class="muted" style="padding:20px 0">The chart fills in as the book runs.</div>';
   if (n > 1) {
     const vals = L.flatMap(x => [x.book, x.baseline, x.spy]).filter(v => v != null), lo = Math.min(...vals, 0) - 0.5, hi = Math.max(...vals, 0) + 0.5;
@@ -439,6 +615,10 @@ function drawReturns(d) {
       ${[0, Math.floor((n - 1) / 2), n - 1].map(i => `<text x="${X(i)}" y="232" text-anchor="middle" font-family="Inter" font-size="11" fill="#8a98ad">${L[i].date.slice(5)}</text>`).join('')}
       ${line('spy', '#64748b', 2, true)}${line('baseline', '#60a5fa', 2.5)}${line('book', '#22c55e', 3)}</svg>`;
   }
+  return chart;
+}
+function drawReturns(d) {
+  const L = d.lines, n = L.length, chart = pctChart(L);
   const last = L[n - 1] || {};
   const stat = (c, label, v, sub) => `<div class="stat"><div style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;color:${c}"><span style="width:14px;height:3px;background:${c};border-radius:2px"></span>${label}</div><div class="${tone(v)}" style="font-size:26px;font-weight:700;margin-top:4px">${sgnPct(v)}</div>${sub ? `<div class="muted" style="font-size:13px">${sub}</div>` : ''}</div>`;
   const helping = `<section class="card"><h2 class="h2">Is the panel helping?</h2><p class="sub">The book began as a copy of your holdings plus ${usd(d.start_cash)} of paper cash. Green is the book, blue is that copy left alone - the gap is what the panel's trades have done.</p>
@@ -482,7 +662,7 @@ function drawUpdates(d) {
     ${i.body ? `<p style="font-size:15px;line-height:1.65;color:#a9b6c9;margin:10px 0 0">${esc(UI.more[i.id] || i.body.length <= 220 ? i.body : i.body.slice(0, 220) + '...')} ${i.body.length > 220 ? `<button data-more="${esc(i.id)}" style="background:none;border:0;color:#f5b942;font:inherit;font-weight:600;cursor:pointer;padding:0">${UI.more[i.id] ? 'Show less' : 'Show more'}</button>` : ''}</p>` : ''}
     ${i.act ? `<div style="display:flex;gap:12px;background:#0e1524;border:1px solid #1f2a3d;border-radius:12px;padding:12px 16px;margin-top:14px"><span class="k" style="flex:none;color:#93c5fd;padding-top:2px">${esc(i.act_tag)}</span><span style="font-size:14px;line-height:1.5">${esc(i.act)}</span></div>` : ''}
     <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:16px;flex-wrap:wrap"><div style="display:flex;gap:10px;flex-wrap:wrap">
-      ${i.link ? `<a class="btn" href="${esc(i.link)}" target="_blank" rel="noopener" style="border-radius:999px;color:#f5b942">Read the article →</a>` : ''}${i.decision ? `<a class="btn" href="/warren${EMBED ? '?embed=1' : ''}#book" style="border-radius:999px">Open the book →</a>` : ''}
+      ${i.link ? `<a class="btn" href="${esc(i.link)}" target="_blank" rel="noopener" style="border-radius:999px;color:#f5b942">Read the article →</a>` : ''}${i.decision ? `<a class="btn" href="/warren${EMBED ? '?embed=1' : ''}#book" style="border-radius:999px">Open the Panel →</a>` : ''}
       ${i.unread ? `<button class="btn" style="border-radius:999px" data-upd="read ${esc(i.id)}">Mark read</button>` : ''}<button class="btn" style="border-radius:999px" data-upd="dismiss ${esc(i.id)}">Dismiss</button></div><span class="muted" style="font-size:13px">${esc(i.source || '')}</span></div></article>`;
   const count = c => items.filter(i => c === 'All' || i.cat === c).length, dot = c => items.some(i => (c === 'All' || i.cat === c) && i.unread);
   const side = `<aside style="flex:1 1 270px;position:sticky;top:16px" aria-label="Filter updates"><div style="background:#121a2b;border:1px solid #1f2a3d;border-radius:20px;padding:10px">
@@ -495,6 +675,7 @@ function drawUpdates(d) {
     ${shown.map(card).join('') || '<div style="background:#121a2b;border:1px dashed #26334a;border-radius:20px;padding:40px;text-align:center" class="muted">Nothing here in the last 14 days.</div>'}</div>${side}</div>`;
 }
 
+addEventListener('keydown', e => { if (e.key === 'Escape' && UI.sel && TAB === 'holdings' && document.activeElement.tagName !== 'TEXTAREA') { UI.sel = null; draw(); } });
 load(TAB);
 </script>
 </body>
