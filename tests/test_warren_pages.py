@@ -280,6 +280,24 @@ class TheHoldingsTab(Base):
         v, start = self.b.value(book), self.p.start_value(book)
         self.assertEqual(h["annual"], round(((v / start) ** (365 / h["days"]) - 1) * 100, 1))
 
+    def test_the_sidebar_shows_how_warrens_value_was_made(self):
+        # Owner, 2026-12-01: "Where does the over/under valued numbers come from, how
+        # does he calculate them." The sidebar shows both halves and the growth used.
+        self.run_book()
+        kmi = next(x for x in self.p.tab("holdings", NOW)["rows"] if x["symbol"] == "KMI")
+        self.assertEqual(kmi["fair_parts"], self.b.fair_values("KMI"))
+        n = self.W.latest("KMI")["numbers"]
+        self.assertEqual(kmi["growth_used"], round(100 * min(max(self.b.growth_rate(n), 0), self.b.MAX_GROWTH), 1))
+        self.assertEqual(kmi["fcf_ttm"], n["fcf_ttm"])
+
+    def test_news_in_the_sidebar_keeps_its_link(self):
+        self.run_book()
+        doc = self.W.read_json(self.W.ALERTS, {})
+        doc["alerts"][0]["link"] = "https://www.reuters.com/kmi"
+        self.W.write_json(self.W.ALERTS, doc)
+        kmi = next(x for x in self.p.tab("holdings", NOW)["rows"] if x["symbol"] == "KMI")
+        self.assertEqual(next(i for i in kmi["updates"] if i["cat"] == "Live news")["link"], "https://www.reuters.com/kmi")
+
     def test_your_notes_reach_the_sidebar(self):
         self.run_book()
         self.W.write_json(self.W.NOTES, {"KMI": [{"id": "ab12cd34", "text": "Hold for the dividend", "when_utc": NOW.isoformat()}]})
@@ -299,6 +317,21 @@ class TheDeckServesThem(unittest.TestCase):
         self.assertIn('href="/warren#book" id="panel"', page)                                    # Panel is the book view on Warren's page
         self.assertIn("app.post('/api/warren/notes'", js)                                        # the sidebar's notes save through it
         self.assertIn("#check=${encodeURIComponent(r.symbol)}", page)                            # Warren's full analysis
+
+    def test_an_update_opens_its_article_and_only_a_web_link(self):
+        # Owner, 2026-12-01: "Make the news on the side interactive so i can click on
+        # it as a link." A feed's link reaches an href, so only http(s) ever does.
+        import re
+        import shutil
+        import subprocess
+        page = (ROOT / "mission-control-api" / "public" / "warren-book.html").read_text()
+        self.assertIn("const to = dest(i);", page)                                               # the sidebar item is a link
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        web = re.search(r"const webLink = .*", page).group(0)
+        out = subprocess.run(["node", "-e", web + "; console.log(JSON.stringify(['https://a.com/x', 'http://b.com', 'javascript:alert(1)', ' JavaScript:x', 'data:text/html,x', null].map(webLink)))"],
+                             capture_output=True, text=True, timeout=30).stdout
+        self.assertEqual(out.strip(), '["https://a.com/x","http://b.com",null,null,null,null]')
 
     def test_warrens_page_is_the_panel_tab_and_opens_a_linked_check(self):
         page = (ROOT / "mission-control-api" / "public" / "warren.html").read_text()

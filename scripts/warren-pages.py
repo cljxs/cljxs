@@ -711,6 +711,12 @@ def book_summary(axes):
     return f"Strongest on {' and '.join(best)} ({top}/6); weakest on {' and '.join(worst)} ({low}/6)."
 
 
+def growth_used(n):
+    """The yearly growth Warren's cash-flow value starts from: sales growth, held to 0-20%."""
+    g = B.growth_rate(n)
+    return None if g is None else round(100 * min(max(g, 0.0), B.MAX_GROWTH), 1)
+
+
 def holdings(book, now):
     hs = holdings_of(book)
     ret = returns(book, now)
@@ -723,7 +729,8 @@ def holdings(book, now):
         sym = h["symbol"]
         c = check_of(sym)
         n = c.get("numbers") or {}
-        fair = B.fair_values(sym)["blend"]
+        parts = B.fair_values(sym)
+        fair = parts["blend"]
         day_pct, day_per_share = day_change(sym)
         r = by_ret.get(sym) or {}
         good, bad = rated_rows(c, "Green"), rated_rows(c, "Red")
@@ -731,7 +738,7 @@ def holdings(book, now):
         rows.append({"symbol": sym, "name": h["name"], "sector": h["sector"], "price": h["price"], "shares": h["shares"],
                      "value": h["value"], "cost": h["cost"], "weight": h["weight"],
                      "avg_cost": round(h["cost"] / h["shares"], 4) if h["shares"] else None,
-                     "fair": fair, "fair_gap": B.pct(fair - h["price"], h["price"]) if fair and h["price"] else None,
+                     "fair": fair, "fair_parts": parts, "growth_used": growth_used(n), "fcf_ttm": n.get("fcf_ttm"), "fair_gap": B.pct(fair - h["price"], h["price"]) if fair and h["price"] else None,
                      "day_pct": day_pct, "day": r2(day_per_share * h["shares"]) if day_per_share is not None else None,
                      "total": r.get("total"), "total_pct": r.get("pct"), "unrealized": r.get("unrealized"),
                      "realized": r.get("realized"), "dividends": r.get("dividends"), "since": r.get("since"), "tx": r.get("tx") or [],

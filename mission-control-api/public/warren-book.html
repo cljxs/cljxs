@@ -46,6 +46,7 @@
   .tr{display:grid;grid-template-columns:200px 80px 100px 110px 110px 110px 100px 100px 120px 90px;align-items:center}
   .tr>span{padding:14px 12px;text-align:right}.tr>span:first-child{text-align:left}
   details summary{cursor:pointer}
+  a.upd[href]:hover{background:#172036}
   @media (max-width:700px){.card{padding:20px}.split{grid-template-columns:1fr}}
 </style>
 </head>
@@ -278,12 +279,26 @@ function drawHoldings(d) {
   return `<div style="display:flex;flex-wrap:wrap;gap:26px">${top}${snow}</div>${cards}
     <div style="display:flex;gap:26px;align-items:flex-start">${table}${side && !mobile ? side : ''}</div>${side && mobile ? side : ''}`;
 }
+// Where an update opens (owner, 2026-12-01: "make the news on the side interactive so i can click on
+// it as a link"): the article for news; Warren's check for a risk, re-check or idea; the Panel for
+// meetings, trades and follow-ups; the Dividends tab for a payment. Only http(s) links from a feed.
+const webLink = u => /^https?:\/\//i.test(String(u || '')) ? String(u) : null;
+function dest(i) {
+  const q = EMBED ? '?embed=1' : '';
+  if (webLink(i.link)) return { href: webLink(i.link), out: true, label: 'Read the article' };
+  if (['Risks', 'Re-checks', 'New ideas'].includes(i.cat)) return { href: `/warren${q}#check=${encodeURIComponent(i.symbol)}`, label: 'Warren\'s check' };
+  if (['Panel meetings', 'Panel trades', 'Follow-ups'].includes(i.cat) || i.decision) return { href: `/warren${q}#book`, label: 'Open the Panel' };
+  if (i.cat === 'Dividends') return { href: `?tab=dividends${EMBED ? '&embed=1' : ''}`, label: 'Dividends' };
+  return null;
+}
 function sidebar(r, mobile) {
   const T = UI.stab;
-  const up = (i, short) => `<div style="display:flex;gap:14px;padding:14px 0;border-top:1px solid #1f2a3d"><span style="width:40px;height:40px;border-radius:10px;flex:none;background:${{ 'Risks': '#7f1d1d', 'Live news': '#78350f', 'Panel trades': '#1e3a8a', 'Dividends': '#14532d' }[i.cat] || '#1f2a3d'}"></span>
+  const up = (i, short) => { const to = dest(i);
+    return `<a ${to ? `href="${esc(to.href)}"${to.out ? ' target="_blank" rel="noopener"' : ''}` : ''} class="upd" style="display:flex;gap:14px;padding:14px 8px;margin:0 -8px;border-top:1px solid #1f2a3d;color:inherit;text-decoration:none;border-radius:10px;${to ? 'cursor:pointer' : ''}"><span style="width:40px;height:40px;border-radius:10px;flex:none;background:${{ 'Risks': '#7f1d1d', 'Live news': '#78350f', 'Panel trades': '#1e3a8a', 'Dividends': '#14532d' }[i.cat] || '#1f2a3d'}"></span>
       <div style="min-width:0"><div class="muted" style="font-size:13px">${esc(i.cat)} · ${esc((i.utc || '').slice(0, 10))}</div><div style="font-weight:600;margin-top:2px">${esc(i.title)}</div>
       ${i.body ? `<div class="muted" style="font-size:14px;margin-top:4px">${esc(short && i.body.length > 140 ? i.body.slice(0, 140) + '...' : i.body)}</div>` : ''}
-      ${i.act && !short ? `<div style="font-size:13px;margin-top:6px"><span class="k" style="color:#93c5fd">${esc(i.act_tag)}</span> ${esc(i.act)}</div>` : ''}</div></div>`;
+      ${i.act && !short ? `<div style="font-size:13px;margin-top:6px"><span class="k" style="color:#93c5fd">${esc(i.act_tag)}</span> ${esc(i.act)}</div>` : ''}
+      ${to ? `<div class="y" style="font-size:13px;font-weight:600;margin-top:6px">${esc(to.label)} ${to.out ? '↗' : '→'}${to.out && i.source ? ` <span class="muted" style="font-weight:400">${esc(i.source)}</span>` : ''}</div>` : ''}</div></a>`; };
   const box = (title, inner, extra) => `<div style="background:#0e1524;border:1px solid #1f2a3d;border-radius:16px;padding:18px;margin-top:14px"><div style="display:flex;justify-content:space-between;align-items:center"><span style="font-weight:600;color:#c5cfdd">${title}</span>${extra || ''}</div>${inner}</div>`;
   const notesBox = (all) => {
     const ns = r.notes || [];
@@ -299,6 +314,12 @@ function sidebar(r, mobile) {
     + box('Snowflake analysis', `<div style="display:flex;flex-wrap:wrap;justify-content:center;gap:16px;align-items:center;margin-top:10px"><div style="flex:1 1 170px;min-width:0"><div style="font-size:15px">${r.decision ? `<span class="pill ${r.decision === 'Buy' ? 'G' : r.decision === 'Skip' ? 'R' : 'Y'}">${esc(r.decision)}</span> ` : ''}${esc(r.decision_why || 'No Warren check yet.')}</div>
         <div class="muted" style="font-size:13px;margin-top:14px">Market cap</div><div style="font-size:20px;font-weight:600">${bigUsd(r.market_cap)}</div></div>${flake(r.snowflake, 170, true)}</div>
       <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:16px">${fig('Fwd P/E', r.pe_forward != null ? r.pe_forward + 'x' : '-')}${fig('P/S', r.ps != null ? r.ps + 'x' : '-')}${fig('EPS growth', r.eps_growth != null ? sgnPct(r.eps_growth) : '-')}${fig('Div. yield', r.yield != null ? r.yield + '%' : 'n/a')}</div>
+      <div class="muted" style="font-size:13px;margin-top:16px">Warren's value: how it is worked out</div>
+      ${(() => { const f = r.fair_parts || {}, gap = v => v ? `<span class="${v >= r.price ? 'g' : 'r'}">${sgnPct((v / r.price - 1) * 100)}</span>` : '';
+        return `<div style="display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:6px 12px;font-size:14px;margin-top:6px;align-items:baseline">
+          <span>Cash-flow value <span class="muted" style="font-size:12px">${r.fcf_ttm ? `${bigUsd(r.fcf_ttm)} free cash flow, growing ${r.growth_used ?? 0}% a year fading to 3%, at 9%` : 'no positive free cash flow'}</span></span><b class="num">${f.cash ? usd(f.cash) : '-'}</b>${gap(f.cash) || '<span></span>'}
+          <span>Analysts' average target</span><b class="num">${f.target ? usd(f.target) : '-'}</b>${gap(f.target) || '<span></span>'}
+          <span style="border-top:1px solid #26334a;padding-top:6px">Warren's value <span class="muted" style="font-size:12px">${f.cash && f.target ? 'the average of the two' : 'the one there is'}</span></span><b class="num" style="border-top:1px solid #26334a;padding-top:6px">${f.blend ? usd(f.blend) : '-'}</b><span style="border-top:1px solid #26334a;padding-top:6px">${gap(f.blend)}</span></div>`; })()}
       <div class="muted" style="font-size:13px;margin-top:16px">Average 1-year price target</div>
       <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap"><span class="num" style="font-size:20px;font-weight:600">${tg ? usd(tg.avg) : '-'}</span>${tg ? `<span class="muted" style="font-size:13px">${usd(tg.low)} - ${usd(tg.high)} · ${tg.buy} buy, ${tg.hold} hold, ${tg.sell} sell</span>` : '<span class="muted" style="font-size:13px">from Nasdaq, fetched once a day</span>'}</div>
       <div class="muted" style="font-size:12px;margin-top:10px">Warren checked it ${esc(r.checked || 'never')}.</div>`)
@@ -662,7 +683,7 @@ function drawUpdates(d) {
     ${i.body ? `<p style="font-size:15px;line-height:1.65;color:#a9b6c9;margin:10px 0 0">${esc(UI.more[i.id] || i.body.length <= 220 ? i.body : i.body.slice(0, 220) + '...')} ${i.body.length > 220 ? `<button data-more="${esc(i.id)}" style="background:none;border:0;color:#f5b942;font:inherit;font-weight:600;cursor:pointer;padding:0">${UI.more[i.id] ? 'Show less' : 'Show more'}</button>` : ''}</p>` : ''}
     ${i.act ? `<div style="display:flex;gap:12px;background:#0e1524;border:1px solid #1f2a3d;border-radius:12px;padding:12px 16px;margin-top:14px"><span class="k" style="flex:none;color:#93c5fd;padding-top:2px">${esc(i.act_tag)}</span><span style="font-size:14px;line-height:1.5">${esc(i.act)}</span></div>` : ''}
     <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:16px;flex-wrap:wrap"><div style="display:flex;gap:10px;flex-wrap:wrap">
-      ${i.link ? `<a class="btn" href="${esc(i.link)}" target="_blank" rel="noopener" style="border-radius:999px;color:#f5b942">Read the article →</a>` : ''}${i.decision ? `<a class="btn" href="/warren${EMBED ? '?embed=1' : ''}#book" style="border-radius:999px">Open the Panel →</a>` : ''}
+      ${webLink(i.link) ? `<a class="btn" href="${esc(webLink(i.link))}" target="_blank" rel="noopener" style="border-radius:999px;color:#f5b942">Read the article →</a>` : ''}${i.decision ? `<a class="btn" href="/warren${EMBED ? '?embed=1' : ''}#book" style="border-radius:999px">Open the Panel →</a>` : ''}
       ${i.unread ? `<button class="btn" style="border-radius:999px" data-upd="read ${esc(i.id)}">Mark read</button>` : ''}<button class="btn" style="border-radius:999px" data-upd="dismiss ${esc(i.id)}">Dismiss</button></div><span class="muted" style="font-size:13px">${esc(i.source || '')}</span></div></article>`;
   const count = c => items.filter(i => c === 'All' || i.cat === c).length, dot = c => items.some(i => (c === 'All' || i.cat === c) && i.unread);
   const side = `<aside style="flex:1 1 270px;position:sticky;top:16px" aria-label="Filter updates"><div style="background:#121a2b;border:1px solid #1f2a3d;border-radius:20px;padding:10px">
