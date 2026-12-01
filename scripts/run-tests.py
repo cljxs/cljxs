@@ -209,7 +209,12 @@ def run_class(cid):
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(obj)
     runner = unittest.TextTestRunner(stream=io.StringIO(), verbosity=0, buffer=True, resultclass=_Timed)
     _Timed.times = res["times"]
-    r = runner.run(suite)
+    env = dict(os.environ)   # a class must not change the next one's: the book tests left ECOSYSTEM_ROOT
+    try:                     # on a deleted temp folder and test_parsers in the same worker failed (2026-12-01)
+        r = runner.run(suite)
+    finally:
+        os.environ.clear()
+        os.environ.update(env)
     res["run"] = r.testsRun
     res["skipped"] = len(r.skipped)
     res["fail"] = [(str(t), tb) for t, tb in r.failures + [(t, "unexpected success") for t in r.unexpectedSuccesses]]

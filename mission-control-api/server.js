@@ -371,6 +371,11 @@ app.get('/warren', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'warren.html'));
 });
 
+// Warren's paper book, its five tabs (owner, 2026-12-01)
+app.get('/warren-book', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'warren-book.html'));
+});
+
 app.get('/village', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'village.html'));
 });

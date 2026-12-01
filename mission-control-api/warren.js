@@ -135,6 +135,28 @@ function register(app) {
     try { res.json(JSON.parse(r.stdout)); } catch { res.json({ ok: true }); }
   });
 
+  // The book's pages (scripts/warren-pages.py, owner 2026-12-01): Analysis,
+  // Valuations, Dividends, Returns and Updates, every figure worked out from
+  // local files - opening a tab fetches nothing and asks no model.
+  const BOOK_TABS = ['analysis', 'valuations', 'dividends', 'returns', 'updates'];
+
+  app.get('/api/warren/book/tab/:name', async (req, res) => {
+    const name = String(req.params.name || '');
+    if (!BOOK_TABS.includes(name)) return res.status(404).json({ error: 'no such tab' });
+    const r = await python([name], 60000, 'warren-pages.py');
+    if (!r.ok) return res.status(500).json({ ok: false, error: said(r) });
+    try { res.json(JSON.parse(r.stdout)); } catch { res.status(500).json({ ok: false, error: 'unreadable tab' }); }
+  });
+
+  app.post('/api/warren/book/updates', async (req, res) => {
+    const b = req.body || {};
+    const action = ['read', 'dismiss', 'readall'].includes(b.action) ? b.action : null;
+    const ids = (Array.isArray(b.ids) ? b.ids : []).map(String).filter(x => /^[\w:.\-+|]{1,160}$/.test(x)).slice(0, 200);
+    if (!action || (action !== 'readall' && !ids.length)) return res.status(400).json({ error: 'read, dismiss or readall - and which?' });
+    const r = await python([action, ...ids], 60000, 'warren-pages.py');
+    res.status(r.ok ? 200 : 500).json({ ok: r.ok });
+  });
+
   app.post('/api/warren/book/seen', async (req, res) => {
     const r = await python(['seen'], 60000, 'warren-book.py');
     res.status(r.ok ? 200 : 500).json({ ok: r.ok });

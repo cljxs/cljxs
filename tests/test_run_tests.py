@@ -136,6 +136,21 @@ class  Hidden (unittest.TestCase):
         pass
 """
 
+LEAKING = """\
+import os
+import unittest
+
+class First(unittest.TestCase):
+    def test_leaves_a_variable(self):
+        self.assertNotIn("RUN_TESTS_LEAK", os.environ)
+        os.environ["RUN_TESTS_LEAK"] = "deleted folder"
+
+class Second(unittest.TestCase):
+    def test_leaves_a_variable(self):
+        self.assertNotIn("RUN_TESTS_LEAK", os.environ)
+        os.environ["RUN_TESTS_LEAK"] = "deleted folder"
+"""
+
 
 class TheRun(ATree):
 
@@ -177,6 +192,17 @@ class TheRun(ATree):
         self.assertEqual(code, 1)
         self.assertIn("Ran 3 tests", out)
         self.assertNotIn("never scheduled", out, "only the files imported for the asked classes are judged")
+
+    def test_a_class_cannot_change_the_next_ones_environment(self):
+        # Bug 2026-12-01: the paper book tests left ECOSYSTEM_ROOT on a deleted
+        # temp folder, and the next class in the same worker (test_parsers'
+        # Fury, budget, preflight) loaded its scripts from there and failed.
+        # One worker, so both classes share a process; whichever runs second
+        # fails if the first one's variable is still set.
+        self.file("tests/test_l.py", LEAKING)
+        r = subprocess.run([sys.executable, str(ROOT / "scripts" / "run-tests.py"), "--root", str(self.root),
+                            "--here", "--workers", "1", "test_l"], capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout[-600:])
 
     def test_a_file_that_does_not_import_is_an_error(self):
         self.file("tests/test_c.py", "import nothing_by_this_name\n\nclass X(object):\n    pass\n")

@@ -241,7 +241,7 @@ def baseline(book):
     positions at today's prices plus the starting cash - the fair test of
     whether the panel's trades helped."""
     marks = book.get("marks") or {}
-    total = book["start_cash"]
+    total = book["start_cash"] + (book.get("baseline_divs") or 0)
     for p in book.get("start_positions") or []:
         m = marks.get(p["symbol"]) or (p["cost"] / p["shares"] if p["shares"] else 0)
         total += p["shares"] * m
@@ -480,16 +480,152 @@ def closes_of(payload):
             for t, c in zip(res.get("timestamp") or [], q.get("close") or []) if c is not None]
 
 
+def divs_of(payload):
+    """[(ex-dividend YYYY-MM-DD, dollars a share)] from a Yahoo chart."""
+    res = payload["chart"]["result"][0]
+    ev = ((res.get("events") or {}).get("dividends") or {}).values()
+    return sorted((datetime.fromtimestamp(int(d["date"]), timezone.utc).strftime("%Y-%m-%d"), float(d["amount"]))
+                  for d in ev if d.get("amount"))
+
+
 def chart(sym, now, get=None):
-    """A year of daily closes, fetched once a day per stock."""
+    """A year of daily closes and dividends, fetched once a day per stock."""
     path = CHARTS / f"{sym}.json"
     day = now.strftime("%Y-%m-%d")
     have = W.read_json(path, {}) or {}
     if have.get("day") == day and have.get("closes"):
         return [tuple(x) for x in have["closes"]]
-    closes = closes_of(W.get_json(W.CHART_URL.format(sym=sym), get))
-    W.write_json(path, {"day": day, "closes": closes})
+    payload = W.get_json(W.CHART_URL.format(sym=sym), get)
+    closes = closes_of(payload)
+    W.write_json(path, {"day": day, "closes": closes, "divs": divs_of(payload)})
     return closes
+
+
+def cached(sym, key="closes"):
+    """What the last fetch kept - the book's pages never fetch."""
+    return [tuple(x) for x in ((W.read_json(CHARTS / f"{sym}.json", {}) or {}).get(key) or [])]
+
+
+# The book's pages (owner, 2026-12-01: "build them and lets install them").
+# Their numbers come from here and warren-pages.py, never from a model.
+BENCH = "SPY"                 # the market, on the pages
+TARGETS = BOOK_DIR / "targets"
+DISCOUNT, FADE_TO, MAX_GROWTH = 0.09, 0.03, 0.20
+
+
+def target(sym, now, get=None):
+    """Nasdaq's analyst consensus, fetched once a day per stock."""
+    path = TARGETS / f"{sym}.json"
+    day = now.strftime("%Y-%m-%d")
+    have = W.read_json(path, {}) or {}
+    if have.get("day") == day:
+        return have.get("data")
+    data = W.get_json(TARGET_URL.format(sym=sym), get)
+    W.write_json(path, {"day": day, "data": data})
+    return data
+
+
+def target_of(sym):
+    """(average, low, high, buy, hold, sell) from the last fetch, or None."""
+    d = (((W.read_json(TARGETS / f"{sym}.json", {}) or {}).get("data") or {}).get("data") or {})
+    c = d.get("consensusOverview") or {}
+    if not c.get("priceTarget"):
+        return None
+    return {"avg": float(c["priceTarget"]), "low": float(c.get("lowPriceTarget") or 0) or None,
+            "high": float(c.get("highPriceTarget") or 0) or None,
+            "buy": c.get("buy") or 0, "hold": c.get("hold") or 0, "sell": c.get("sell") or 0}
+
+
+def growth_rate(n):
+    """Sales growth a year over the years the filings give, or None."""
+    rev = [v for _, v in n.get("revenue_years") or [] if v]
+    if len(rev) >= 2 and rev[0] > 0 and rev[-1] > 0:
+        return (rev[-1] / rev[0]) ** (1 / (len(rev) - 1)) - 1
+    return None
+
+
+def cash_value(n):
+    """Warren's free-cash-flow value a share: the last 12 months' free cash
+    flow grown at its own sales growth (0-20%), fading to 3% over ten
+    years, worth 3% growth after that, all discounted at 9% a year. None
+    when there is no positive free cash flow to value."""
+    fcf, cap, price = n.get("fcf_ttm"), n.get("market_cap"), n.get("price")
+    if not fcf or fcf <= 0 or not cap or not price:
+        return None
+    g = min(max(growth_rate(n) or 0.0, 0.0), MAX_GROWTH)
+    total, f = 0.0, float(fcf)
+    for t in range(1, 11):
+        f *= 1 + g + (FADE_TO - g) * (t - 1) / 9
+        total += f / (1 + DISCOUNT) ** t
+    total += f * (1 + FADE_TO) / (DISCOUNT - FADE_TO) / (1 + DISCOUNT) ** 10
+    return round(total / (cap / price), 2)
+
+
+def fair_values(sym):
+    """{'cash', 'target', 'blend'} a share - blend is the average of the two
+    it has; None where it has neither."""
+    n = (W.latest(sym) or {}).get("numbers") or {}
+    cv, t = cash_value(n), target_of(sym)
+    have = [x for x in (cv, t and t["avg"]) if x]
+    return {"cash": cv, "target": t and t["avg"], "blend": round(sum(have) / len(have), 2) if have else None}
+
+
+def prefetch(book, now, get=None):
+    """Price history, dividends and analyst targets for every stock the
+    book holds or watches, and the market's history - once a day each."""
+    missed = []
+    for s in watched(book) + [BENCH]:
+        try:
+            chart(s, now, get)
+        except Exception as e:
+            missed.append(f"{s}'s price history ({str(e)[:60]})")
+        if s != BENCH:
+            try:
+                target(s, now, get)
+            except Exception as e:
+                missed.append(f"{s}'s analyst targets ({str(e)[:60]})")
+    return missed
+
+
+def credit_dividends(book, now):
+    """Pays the book its paper dividends: for every stock it held before an
+    ex-dividend date Yahoo has recorded, shares x dollars a share into
+    cash, once. The untouched copy of your holdings is paid the same way,
+    so the baseline stays fair."""
+    today, start = now.strftime("%Y-%m-%d"), book["started_utc"][:10]
+    paid, got = book.setdefault("divs_paid", []), []
+    for p in book["positions"]:
+        opened = (p.get("opened_utc") or book["started_utc"])[:10]
+        for d, amt in cached(p["symbol"], "divs"):
+            key = f"{p['symbol']}:{d}"
+            if key in paid or d <= max(start, opened) or d > today:
+                continue
+            cash = round(p["shares"] * amt, 2)
+            book["cash"] = round(book["cash"] + cash, 2)
+            paid.append(key)
+            e = {"utc": iso(now), "symbol": p["symbol"], "ex_date": d, "per_share": amt, "shares": p["shares"], "amount": cash}
+            book.setdefault("dividends", []).append(e)
+            got.append(e)
+    bpaid = book.setdefault("baseline_divs_paid", [])
+    for p in book.get("start_positions") or []:
+        for d, amt in cached(p["symbol"], "divs"):
+            key = f"{p['symbol']}:{d}"
+            if key in bpaid or d <= start or d > today:
+                continue
+            book["baseline_divs"] = round((book.get("baseline_divs") or 0) + p["shares"] * amt, 2)
+            bpaid.append(key)
+    return got
+
+
+def stocks_value(book):
+    return round(sum(p["shares"] * (mark_of(book, p["symbol"]) or 0) for p in book["positions"]), 2)
+
+
+def fair_total(book):
+    """What Warren thinks the book's stocks are worth - a stock with no
+    value of his counts at its price."""
+    return round(sum(p["shares"] * (fair_values(p["symbol"])["blend"] or mark_of(book, p["symbol"]) or 0)
+                     for p in book["positions"]), 2)
 
 
 def _when(a):
@@ -1232,6 +1368,8 @@ def tick(now=None, ask=None, news=None, build=None, new_report=None, price_fn=No
     book = ensure_book(now)
     refresh_marks(book, price_fn)
     status = {"run_utc": iso(now), "meetings": 0, "trades": 0, "notes": []}
+    status["notes"] += [f"could not fetch {m}" for m in prefetch(book, now, get)]
+    status["dividends"] = len(credit_dividends(book, now))
     own = {h["symbol"] for h in W.holdings()}
     extra = [s for s in watched(book) if s not in own]
     if extra:
@@ -1305,7 +1443,8 @@ def follow_up_event(sym, f, why_now):
 
 def snapshot(book, now):
     h = book.setdefault("history", [])
-    h.append({"utc": iso(now), "value": value(book), "baseline": baseline(book)})
+    h.append({"utc": iso(now), "value": value(book), "baseline": baseline(book), "stocks": stocks_value(book),
+              "fair": fair_total(book)})
     book["history"] = h[-HISTORY_KEPT:]
 
 

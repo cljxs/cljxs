@@ -23,6 +23,9 @@
   html,body{margin:0;background:var(--bg);color:var(--ink)}
   body{font:14px/1.5 var(--sans);-webkit-font-smoothing:antialiased;padding:16px}
   body.embed{padding:10px;background:rgba(5,8,16,.94)}
+  .booktabs{display:flex;flex-wrap:wrap;gap:22px;border-bottom:1px solid #1f2a3d;margin:14px 0 18px}
+  .booktab{padding:12px 2px;font-size:15px;color:#9aa8bd;text-decoration:none;border-bottom:2px solid transparent}
+  .booktab.on{color:#f8fafc;border-bottom-color:#f5b942;font-weight:600}
   a{color:var(--blue)}
   .frame{max-width:1120px;margin:0 auto;background:var(--panel);border:1px solid var(--line);border-radius:14px;
     box-shadow:0 20px 70px rgba(0,0,0,.5);overflow:hidden}
@@ -556,6 +559,15 @@ async function loadBook() {
   try { B = await (await fetch('/api/warren/book')).json(); } catch (e) { B = { error: String(e) }; }
   drawBookCard();
   if (bookOpen) drawBook();
+  else if (location.hash === '#book' && !bookHashed) { bookHashed = true; openBook(); }   // from the book's other tabs
+}
+let bookHashed = false;
+// The book's tabs (owner, 2026-12-01): Holdings is this view; the other
+// five are /warren-book, worked out by scripts/warren-pages.py.
+function bookTabs() {
+  const q = document.body.classList.contains('embed') ? '&embed=1' : '';
+  const t = (id, label) => `<a class="booktab" href="/warren-book?tab=${id}${q}">${label}</a>`;
+  return `<nav class="booktabs" aria-label="Paper book tabs"><span class="booktab on">Holdings</span>${t('analysis', 'Analysis')}${t('valuations', 'Valuations')}${t('dividends', 'Dividends')}${t('returns', 'Returns')}${t('updates', 'Updates')}</nav>`;
 }
 function drawBookCard() {
   if (!B || B.error) { $('book-sum').textContent = B && B.error ? `Could not read the paper book: ${B.error}` : 'Loading...'; return; }
@@ -665,7 +677,7 @@ function drawBook() {
       <div class="why"><b>Verdict:</b> ${esc(d.note)} &middot; ${esc(d.result)}</div></details>`).join('')
     || '<div class="muted">No meetings yet. The panel meets when Warren rates a headline High or Major on a stock the book holds or watches.</div>';
   const ideas = (B.ideas || []).map(r => `<div class="why">${when(r.utc)}: ${(r.ideas || []).map(i => `<b>${esc(i.symbol)}</b> - ${esc(i.result || '')}`).join('; ') || esc(r.note || 'no new ideas')}</div>`).join('');
-  el.innerHTML = `${back}
+  el.innerHTML = `${back}${bookTabs()}
     <div class="card"><h2>Paper book <span class="pill Y">PAPER MONEY</span></h2>
       <div class="why">An AI-run practice copy of your portfolio. It started ${when(B.started_utc)} with your holdings and ${usd(B.start_cash)} of paper cash, and trades on its own - never with real money. Before any trade Warren checks the stock; a panel of three AIs argue it out - a Bull who makes the case for acting, a Bear (on a different AI model) who makes the case against, and a Risk manager who judges only what it does to the book. Code hands each its own evidence: the article, the stock's recent news and how the price moved, analysts, insiders, short sellers, the market's mood, how your holdings move together. Round 1 they vote alone, round 2 each puts one pointed question to another, round 3 they answer and vote again - and only a final vote all three agree on is traded. Code sets every size: ${B.buy_pct}% of the book a buy, at most ${B.max_pct}% in one stock.</div>
       <div class="stats">${stat('Worth now', usd(B.value))}${stat('Cash', usd(B.cash))}${stat('If it had done nothing', usd(B.baseline), signed(B.vs_baseline) + ' from its trades')}${stat('Today', `${t.meetings || 0}/${c.meetings} meetings`, `${t.trades || 0}/${c.trades} trades &middot; ${t.checks || 0}/${c.checks} fresh checks`)}</div>

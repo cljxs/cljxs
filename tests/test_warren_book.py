@@ -72,6 +72,7 @@ def fake_get(url, ua=None, headers=None):
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        self.root_was = os.environ.get("ECOSYSTEM_ROOT")
         tw.load(self.tmp.name)
         os.environ["ECOSYSTEM_ROOT"] = self.tmp.name
         spec = importlib.util.spec_from_file_location("warren_book_t", ROOT / "scripts" / "warren-book.py")
@@ -86,6 +87,13 @@ class Base(unittest.TestCase):
         self.built = []
 
     def tearDown(self):
+        # Put the root back: left pointing at this deleted folder, the next
+        # class in the same test worker loaded preflight.py from it and failed
+        # (FileNotFoundError .../tmpXXXX/scripts/emily-assets.py, 2026-12-01).
+        if self.root_was is None:
+            os.environ.pop("ECOSYSTEM_ROOT", None)
+        else:
+            os.environ["ECOSYSTEM_ROOT"] = self.root_was
         self.tmp.cleanup()
 
     def check(self, sym="KMI", answer=None, when=None):
