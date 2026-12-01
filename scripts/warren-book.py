@@ -494,7 +494,9 @@ def chart(sym, now, get=None):
     path = CHARTS / f"{sym}.json"
     day = now.strftime("%Y-%m-%d")
     have = W.read_json(path, {}) or {}
-    if have.get("day") == day and have.get("closes"):
+    # "divs" must be there too: charts saved before dividends were kept (the
+    # morning of 2026-12-01) passed as today's and left the Dividends tab empty
+    if have.get("day") == day and have.get("closes") and "divs" in have:
         return [tuple(x) for x in have["closes"]]
     payload = W.get_json(W.CHART_URL.format(sym=sym), get)
     closes = closes_of(payload)
@@ -1640,6 +1642,7 @@ def main(argv=None):
     sub.add_parser("board")
     sub.add_parser("check")
     sub.add_parser("seen")
+    sub.add_parser("fetch", help="prices, dividends, analyst targets and industry codes now - no AI, no trades")
     w = sub.add_parser("watch")
     w.add_argument("action", choices=("add", "remove"))
     w.add_argument("symbol")
@@ -1653,6 +1656,10 @@ def main(argv=None):
         print(json.dumps(board()))
     elif a.cmd == "seen":
         print(json.dumps(mark_seen()))
+    elif a.cmd == "fetch":
+        book = load_book()
+        missed = prefetch(book, datetime.now(timezone.utc)) if book else ["the book has not started yet"]
+        print(json.dumps({"fetched": [] if not book else watched(book) + [BENCH], "missed": missed}))
     elif a.cmd == "watch":
         st = add_watch(a.symbol, a.why, "owner") if a.action == "add" else remove_watch(a.symbol)
         print(json.dumps({"watchlist": st}))

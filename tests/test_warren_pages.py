@@ -6,7 +6,11 @@ Valuations, Dividends, Returns and Updates tabs mocked on the canvas. Every
 figure is code's; these tests pin the arithmetic and the rules on real
 captured Yahoo and Nasdaq pages."""
 import importlib.util
+import io
+import json
 import sys
+from contextlib import redirect_stdout
+from unittest import mock
 import unittest
 from datetime import timedelta
 from pathlib import Path
@@ -42,6 +46,28 @@ class TheBookKeepsWhatThePagesNeed(Base):
         divs = self.b.cached("KMI", "divs")
         self.assertEqual(divs[0], ("2025-02-03", 0.288))
         self.assertTrue(all(a > 0 for _, a in divs))
+
+    def test_a_chart_saved_without_dividends_is_fetched_again(self):
+        # Bug 2026-12-01: the 07:40 run saved charts in the old format (no "divs"),
+        # the update arrived, and every later run that day took them as fresh -
+        # the Dividends tab said no stock had paid one.
+        self.W.write_json(self.b.CHARTS / "KMI.json", {"day": NOW.strftime("%Y-%m-%d"), "closes": [["2026-11-20", 27.5]]})
+        self.b.chart("KMI", NOW, tb.fake_get)
+        self.assertTrue(self.b.cached("KMI", "divs"))
+        calls = []
+        self.b.chart("KMI", NOW, lambda url, ua=None, headers=None: calls.append(url))
+        self.assertEqual(calls, [])                                                              # and once it has them, once a day
+
+    def test_fetch_refreshes_without_meeting(self):
+        self.run_book()
+        self.W.write_json(self.b.CHARTS / "KMI.json", {"day": NOW.strftime("%Y-%m-%d"), "closes": [["2026-11-20", 27.5]]})
+        out = io.StringIO()
+        real = self.b.prefetch
+        with mock.patch.object(self.b, "prefetch", side_effect=lambda book, now, get=None: real(book, now, tb.fake_get)), \
+                mock.patch.object(self.b, "tick", side_effect=AssertionError("fetch must not run the panel")), redirect_stdout(out):
+            self.assertEqual(self.b.main(["fetch"]), 0)
+        self.assertIn("KMI", json.loads(out.getvalue())["fetched"])
+        self.assertTrue(self.b.cached("KMI", "divs"))
 
     def test_analyst_targets_are_fetched_once_a_day(self):
         calls = []
