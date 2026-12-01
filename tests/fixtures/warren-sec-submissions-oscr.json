@@ -1,0 +1,151 @@
+{
+ "cik": "0001568651",
+ "entityType": "operating",
+ "sic": "6324",
+ "sicDescription": "Hospital & Medical Service Plans",
+ "ownerOrg": "02 Finance",
+ "insiderTransactionForOwnerExists": 0,
+ "insiderTransactionForIssuerExists": 1,
+ "name": "Oscar Health, Inc.",
+ "tickers": [
+  "OSCR"
+ ],
+ "exchanges": [
+  "NYSE"
+ ],
+ "ein": "000000000",
+ "lei": null,
+ "description": "",
+ "website": "",
+ "investorWebsite": "",
+ "category": "Large accelerated filer",
+ "fiscalYearEnd": "1231",
+ "stateOfIncorporation": "DE",
+ "stateOfIncorporationDescription": "DE",
+ "addresses": {
+  "mailing": {
+   "street1": "75 VARICK STREET",
+   "street2": "5TH FLOOR",
+   "city": "NEW YORK",
+   "stateOrCountry": "NY",
+   "zipCode": "10013",
+   "stateOrCountryDescription": "NY",
+   "isForeignLocation": 0,
+   "foreignStateTerritory": null,
+   "country": null,
+   "countryCode": null
+  },
+  "business": {
+   "street1": "75 VARICK STREET",
+   "street2": "5TH FLOOR",
+   "city": "NEW YORK",
+   "stateOrCountry": "NY",
+   "zipCode": "10013",
+   "stateOrCountryDescription": "NY",
+   "isForeignLocation": null,
+   "foreignStateTerritory": null,
+   "country": null,
+   "countryCode": null
+  }
+ },
+ "phone": "(646) 403-3677",
+ "flags": "",
+ "formerNames": [
+  {
+   "name": "Oscar Health, Inc.",
+   "from": "2020-12-07T00:00:00.000Z",
+   "to": "2026-12-01T00:00:00.000Z"
+  },
+  {
+   "name": "Mulberry Health Inc.",
+   "from": "2013-09-11T00:00:00.000Z",
+   "to": "2020-12-17T00:00:00.000Z"
+  }
+ ],
+ "filings": {
+  "recent": {
+   "accessionNumber": [
+    "0001568651-26-000111",
+    "0001568651-26-000108",
+    "0001568651-26-000107"
+   ],
+   "filingDate": [
+    "2026-12-01",
+    "2026-11-17",
+    "2026-11-17"
+   ],
+   "reportDate": [
+    "2026-12-01",
+    "2026-11-13",
+    "2026-11-13"
+   ],
+   "acceptanceDateTime": [
+    "2026-12-01T11:01:04.000Z",
+    "2026-11-17T21:17:49.000Z",
+    "2026-11-17T21:17:30.000Z"
+   ],
+   "act": [
+    "34",
+    "",
+    ""
+   ],
+   "form": [
+    "8-K",
+    "4",
+    "4"
+   ],
+   "fileNumber": [
+    "001-40154",
+    "",
+    ""
+   ],
+   "filmNumber": [
+    "261614198",
+    "",
+    ""
+   ],
+   "items": [
+    "7.01",
+    "",
+    ""
+   ],
+   "core_type": [
+    "XBRL",
+    "4",
+    "4"
+   ],
+   "size": [
+    141102,
+    5488,
+    5440
+   ],
+   "isXBRL": [
+    1,
+    0,
+    0
+   ],
+   "isInlineXBRL": [
+    1,
+    0,
+    0
+   ],
+   "isXBRLNumeric": [
+    0,
+    0,
+    0
+   ],
+   "primaryDocument": [
+    "oscr-20261201.htm",
+    "xslF345X06/wk-form4_1794950267.xml",
+    "xslF345X06/wk-form4_1794950248.xml"
+   ],
+   "primaryDocDescription": [
+    "8-K",
+    "FORM 4",
+    "FORM 4"
+   ]
+  },
+  "files": []
+ },
+ "_trimmed": "Captured 2026-12-01 from data.sec.gov; filings list cut to 3 entries, every other field as served."
+}

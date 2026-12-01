@@ -71,7 +71,7 @@ class TheBookKeepsWhatThePagesNeed(Base):
         self.b.target("KMI", NOW, tb.fake_get)
         fv = self.b.fair_values("KMI")
         self.assertEqual(fv["blend"], round((fv["cash"] + fv["target"]) / 2, 2))
-        self.assertEqual(self.b.fair_values("ZZZZ"), {"cash": None, "target": None, "blend": None})
+        self.assertEqual(self.b.fair_values("ZZZZ"), {"cash": None, "target": None, "blend": None, "cash_left_out": None, "why": None})
 
     def test_dividends_are_paid_once_and_only_after_the_book_held_it(self):
         book = self.b.ensure_book(NOW)
@@ -89,6 +89,77 @@ class TheBookKeepsWhatThePagesNeed(Base):
         h = self.b.load_book()["history"][-1]
         self.assertIn("fair", h)
         self.assertEqual(h["stocks"], self.b.stocks_value(self.b.load_book()))
+
+
+class AnOutOfReachCashFlowValueIsLeftOut(Base):
+    """Owner, 2026-12-01: OSCR showed 877% undervalued. An insurer's cash flow is
+    mostly customers' money (Oscar: about $4.1b in 12 months, half its market value),
+    and Warren grew it 20% a year. "Do 1 and 2": no cash-flow value for banks,
+    lenders, brokers and insurers, and none over 3x the price or the top target."""
+
+    # Oscar Health as filed and quoted on 2026-12-01 (StockAnalysis cash flow and
+    # revenue from its filings; Nasdaq's summary: market cap, previous close)
+    OSCR = {"symbol": "OSCR", "cik": 1568651, "price": 27.20, "market_cap": 7666177050.0, "fcf_ttm": 4142e6,
+            "revenue_years": [["2023", 5863e6], ["2024", 9178e6], ["2025", 11701e6]]}
+
+    def test_the_sec_code_is_read_from_its_real_record(self):
+        rec = (ROOT / "tests" / "fixtures" / "warren-sec-submissions-oscr.json").read_text()
+        got = self.W.sec_industry(1568651, get=lambda url, ua=None, headers=None: rec)
+        self.assertEqual(got, {"sic": 6324, "description": "Hospital & Medical Service Plans"})
+        self.assertEqual(self.W.sec_industry(1568651, cached_only=True), got)                    # kept for the pages
+
+    def test_a_missing_record_never_stops_a_check(self):
+        def down(url, ua=None, headers=None):
+            raise OSError("no network")
+        self.assertIsNone(self.W.sec_industry(1568651, get=down))
+
+    def test_insurers_and_banks_are_not_valued_on_cash_flow(self):
+        # The SEC's own codes, read 2026-12-01: Oscar 6324, Lemonade 6331, JPMorgan 6021; Kinder Morgan 4922.
+        ok = dict(self.OSCR, price=1000.0, fcf_ttm=1e8)                                         # a sane value on its own
+        cv = self.b.cash_value(ok)
+        for sic in (6324, 6331, 6021):
+            why = self.b.cash_left_out(dict(ok, sic=sic, sic_description="x"), cv, None)
+            self.assertIn(f"SEC industry {sic}", why)
+        self.assertIsNone(self.b.cash_left_out(dict(ok, sic=4922), cv, None))
+        self.assertIsNone(self.b.cash_left_out(dict(ok, sic=6798), cv, None))                   # a REIT is valued as before
+
+    def test_oscars_real_figures_are_caught_even_without_its_code(self):
+        cv = self.b.cash_value(self.OSCR)
+        self.assertGreater(cv, 3 * self.OSCR["price"])                                           # what showed 877%
+        self.assertIn("times the price", self.b.cash_left_out(self.OSCR, cv, None))
+
+    def test_above_the_highest_analyst_target_is_left_out(self):
+        n = dict(self.OSCR, price=100.0, fcf_ttm=4e8)
+        cv = self.b.cash_value(n)
+        self.assertLess(cv, 300)
+        self.assertIn("highest analyst target", self.b.cash_left_out(n, cv, {"avg": 50, "high": cv - 1}))
+        self.assertIsNone(self.b.cash_left_out(n, cv, {"avg": 50, "high": cv + 1}))
+
+    def test_the_value_then_rests_on_the_analysts_alone_and_says_why(self):
+        self.check()
+        self.b.target("KMI", NOW, tb.fake_get)
+        c = self.W.latest("KMI")
+        c["numbers"].update(sic=6324, sic_description="Hospital & Medical Service Plans")
+        self.W.save(c)
+        fv = self.b.fair_values("KMI")
+        self.assertIsNone(fv["cash"])
+        self.assertEqual(fv["blend"], fv["target"])
+        self.assertEqual(fv["cash_left_out"], self.b.cash_value(c["numbers"]))
+        self.assertIn("customers' money", fv["why"])
+
+    def test_older_checks_get_their_code_on_the_books_run(self):
+        self.check()
+        asked = []
+
+        def get(url, ua=None, headers=None):
+            if "submissions/" in url:
+                asked.append(url)
+                return '{"sic": "4922", "sicDescription": "Natural Gas Transmission"}'
+            return tb.fake_get(url, ua, headers)
+        book = self.b.ensure_book(NOW)
+        self.b.prefetch(book, NOW, get)
+        self.assertTrue(any("CIK0001506307" in u for u in asked))
+        self.assertEqual(self.W.sec_industry(1506307, cached_only=True)["sic"], 4922)
 
 
 class TheHeader(Base):

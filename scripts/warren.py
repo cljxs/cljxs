@@ -109,6 +109,7 @@ def sec_ua():
     return f"cljxs-ecosystem warren {contact}"
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 FACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json"
+SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik:010d}.json"   # the filer's SEC industry code (SIC)
 CONCEPT_URL = "https://data.sec.gov/api/xbrl/companyconcept/CIK{cik:010d}/us-gaap/{tag}.json"
 CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{sym}?range=1y&interval=1d&events=div"
 QUOTE_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{sym}?range=5d&interval=1d"
@@ -291,6 +292,27 @@ def sec_facts(cik, get=None):
     if d and time.time() - path.stat().st_mtime < 6 * 3600 and get is None:
         return d
     d = get_json(FACTS_URL.format(cik=cik), get)
+    write_json(path, d)
+    return d
+
+
+def sec_industry(cik, get=None, cached_only=False):
+    """The SEC's industry code for a filer: {"sic": 6324, "description": "Hospital &
+    Medical Service Plans"}, kept a month; None when it cannot be had. Nasdaq's own
+    industry label is not used for this: it calls Oscar Health "Medical Specialities"
+    (2026-12-01), where the SEC files it under 6324 with the insurers."""
+    if not cik:
+        return None
+    path = CACHE / f"sic-{int(cik)}.json"
+    d = read_json(path)
+    if cached_only or (d and time.time() - path.stat().st_mtime < 30 * 86400 and get is None):
+        return d or None
+    try:
+        raw = get_json(SUBMISSIONS_URL.format(cik=int(cik)), get)
+    except Exception:
+        return d or None          # a missing code never stops a check
+    sic = str(raw.get("sic") or "").strip()
+    d = {"sic": int(sic) if sic.isdigit() else None, "description": raw.get("sicDescription") or None}
     write_json(path, d)
     return d
 
@@ -675,8 +697,9 @@ def numbers(symbol, get=None, tickers=None, verify=False):
     except Exception:
         fc = {"eps_ntm": None, "eps_growth": None, "eps_years": []}
 
+    ind = sec_industry(cik, get) or {}
     n = {"symbol": sym, "cik": cik, "company": pf["name"] or title, **pf, **sm, **fc,
-         "data_filed": latest_filed(facts)}
+         "sic": ind.get("sic"), "sic_description": ind.get("description"), "data_filed": latest_filed(facts)}
     by_end = filings(facts)
     for key in TAGS:
         s, tag = series(facts, key)

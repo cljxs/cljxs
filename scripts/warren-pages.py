@@ -446,8 +446,8 @@ def valuations(book, now):
             fair[x["utc"][:10]] = x["fair"]
     return {"header": header(book, now), "rows": rows, "history": [{"date": d, "stocks": round(v, 2), "fair": fair.get(d)} for d, v in value_line],
             "fair_since": min(fair) if fair else None,
-            "how": {"cash": "Ten years of free cash flow from the SEC filings, growing at the company's own sales growth (0-20%) and fading to 3%, discounted at 9% a year. None without positive free cash flow.",
-                    "target": "The average one-year price target of the analysts Nasdaq tracks, fetched once a day.",
+            "how": {"cash": "Ten years of free cash flow from the SEC filings, growing at the company's own sales growth (0-20%) and fading to 3%, discounted at 9% a year. None without positive free cash flow, and none for banks, lenders, brokers and insurers (SEC industry codes 6000-6499: their cash flow includes customers' money). Left out too when it comes to over 3 times the price or above the highest analyst target.",
+                    "target": "The average 12-month price target of the analysts who gave one in the last 3 months, from TipRanks through Nasdaq, fetched once a day.",
                     "blend": "The average of whichever of the two a stock has."},
             "stale_days": B.CHECK_FRESH_DAYS}
 

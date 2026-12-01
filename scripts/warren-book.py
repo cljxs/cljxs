@@ -512,6 +512,12 @@ def cached(sym, key="closes"):
 BENCH = "SPY"                 # the market, on the pages
 TARGETS = BOOK_DIR / "targets"
 DISCOUNT, FADE_TO, MAX_GROWTH = 0.09, 0.03, 0.20
+# Owner, 2026-12-01, after OSCR showed 877% undervalued: no cash-flow value for
+# banks, lenders, brokers and insurers - their cash flow carries customers' money
+# (Oscar's last 12 months: about $4.1b, half the company's value) - and none that
+# is over 3 times the price or above the highest analyst target.
+FINANCIAL_SIC = range(6000, 6500)     # SEC industry codes: banks 60xx, lenders 61xx, brokers 62xx, insurers 63xx-64xx
+CASH_MAX_TIMES_PRICE = 3
 
 
 def target(sym, now, get=None):
@@ -562,13 +568,35 @@ def cash_value(n):
     return round(total / (cap / price), 2)
 
 
+def cash_left_out(n, cv, t):
+    """Why a cash-flow value is not used, in plain words, or None when it is."""
+    if cv is None:
+        return None
+    ind = {"sic": n["sic"], "description": n.get("sic_description")} if n.get("sic") else W.sec_industry(n.get("cik"), cached_only=True)
+    if ind and ind.get("sic") in FINANCIAL_SIC:
+        return (f"a bank, lender or insurer (SEC industry {ind['sic']}, {ind.get('description') or 'finance'}): "
+                "its cash flow includes customers' money, so it is not valued on it")
+    price = n.get("price")
+    if price and cv > CASH_MAX_TIMES_PRICE * price:
+        return (f"${cv:,.2f} is {cv / price:.0f} times the price - more likely a one-off swing in "
+                "cash flow than a bargain")
+    if t and t.get("high") and cv > t["high"]:
+        return f"${cv:,.2f} is above even the highest analyst target (${t['high']:,.2f})"
+    return None
+
+
 def fair_values(sym):
-    """{'cash', 'target', 'blend'} a share - blend is the average of the two
-    it has; None where it has neither."""
+    """{'cash', 'target', 'blend', 'cash_left_out', 'why'} a share - blend is the
+    average of the two it has; None where it has neither. A cash-flow value
+    cash_left_out names (a bank or insurer, or out of all reason) is kept
+    aside in 'cash_left_out' with 'why', and not used."""
     n = (W.latest(sym) or {}).get("numbers") or {}
     cv, t = cash_value(n), target_of(sym)
-    have = [x for x in (cv, t and t["avg"]) if x]
-    return {"cash": cv, "target": t and t["avg"], "blend": round(sum(have) / len(have), 2) if have else None}
+    why = cash_left_out(n, cv, t)
+    used = None if why else cv
+    have = [x for x in (used, t and t["avg"]) if x]
+    return {"cash": used, "target": t and t["avg"], "blend": round(sum(have) / len(have), 2) if have else None,
+            "cash_left_out": cv if why else None, "why": why}
 
 
 def prefetch(book, now, get=None):
@@ -585,6 +613,9 @@ def prefetch(book, now, get=None):
                 target(s, now, get)
             except Exception as e:
                 missed.append(f"{s}'s analyst targets ({str(e)[:60]})")
+            n = (W.latest(s) or {}).get("numbers") or {}
+            if not n.get("sic") and n.get("cik"):
+                W.sec_industry(n["cik"], get)        # checks saved before 2026-12-01 have no industry code
     return missed
 
 
