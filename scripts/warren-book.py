@@ -98,6 +98,14 @@ CHECKS_PER_DAY = 3            # fresh Warren checks the book may start a day - e
 CHECK_FRESH_DAYS = 30
 IMPORTANT = 4                 # High (4) and Major (5) headlines call the panel
 ALERT_MAX_AGE_H = 48          # an older alert is not news any more
+# A cool-down (owner, 2026-12-02: "lets do 3 days"). NVDA met 6 times in 4 days,
+# each on a fresh High headline and each ending in hold - meetings that could
+# have gone to other stocks. After any meeting on a stock, High news waits this
+# long to call it again; a Major headline, or the price moving this much since
+# that meeting, still calls it at once. The headline is kept, not dropped: if it
+# is still under ALERT_MAX_AGE_H old when the cool-down ends, it calls the meeting then.
+COOL_DOWN_DAYS = 3
+COOL_DOWN_MOVE_PCT = 10.0
 IDEAS_PER_SEARCH = 3
 # Looking again (owner, 2026-11-30: "if it finds a stock it likes but isn't
 # ready to buy ... can it communicate to itself to check up on that same
@@ -1227,6 +1235,29 @@ def act(book, sym, outcome, check, now, did):
     return t, f"{'bought' if t['side'] == 'buy' else 'sold'} {t['shares']:.4f} shares at ${t['price']:,.2f} ({W.money(t['notional'])})"
 
 
+def last_meeting(sym):
+    """The book's latest meeting on this stock, of any kind, or None."""
+    d = (W.read_json(DECISIONS, {}) or {}).get("decisions") or []
+    return next((x for x in reversed(d) if x.get("symbol") == sym), None)
+
+
+def cooling(sym, alerts, book, now):
+    """Why this news may not call a meeting on sym yet, or None when it may."""
+    if any((a.get("importance") or 0) >= 5 for a in alerts):
+        return None
+    last = last_meeting(sym)
+    t = parse(last.get("utc")) if last else None
+    if not t or now - t >= timedelta(days=COOL_DOWN_DAYS):
+        return None
+    then, price = last.get("price"), (book.get("marks") or {}).get(sym)
+    if then and price and abs(price / then - 1) * 100 >= COOL_DOWN_MOVE_PCT:
+        return None
+    until = et_time.to_eastern(t + timedelta(days=COOL_DOWN_DAYS))
+    moved = f", and its price has moved {abs(price / then - 1) * 100:.1f}% since" if then and price else ""
+    return (f"High news waits - the panel met on it {et_time.to_eastern(t):%b %-d} (cool-down {COOL_DOWN_DAYS} days{moved}); "
+            f"Major news or a {COOL_DOWN_MOVE_PCT:.0f}% move would call it now. Again from {until:%b %-d %-I:%M %p} ET")
+
+
 def record(decision):
     d = (W.read_json(DECISIONS, {}) or {}).get("decisions") or []
     d.append(decision)
@@ -1416,6 +1447,11 @@ def tick(now=None, ask=None, news=None, build=None, new_report=None, price_fn=No
     for a in important_alerts(book, now):
         by_sym.setdefault(a["symbol"], []).append(a)
     for sym, alerts in sorted(by_sym.items(), key=lambda kv: -max(a.get("importance") or 0 for a in kv[1])):
+        wait = cooling(sym, alerts, book, now)
+        if wait:
+            status["notes"].append(f"{sym}: {wait}")
+            status["cooled"] = status.get("cooled", 0) + 1
+            continue
         if count("meetings", now) >= MEETINGS_PER_DAY:
             status["notes"].append(f"{MEETINGS_PER_DAY} meetings already today - {sym} waits for the next run")
             continue

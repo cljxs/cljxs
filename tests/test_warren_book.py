@@ -831,6 +831,67 @@ class OnlyImportantNewsCallsThePanel(Base):
         self.assertFalse(self.W.NEWS_SEEN.exists())
 
 
+class ACoolDownAfterEachMeeting(Base):
+    """Owner, 2026-12-02: NVDA met 6 times in 4 days on fresh High headlines,
+    each ending in hold. "Yes lets add that, lets do 3 days": after a meeting,
+    High news waits 3 days to call the same stock again; Major news or a 10%
+    price move still calls it at once."""
+
+    HOLD = staticmethod(votes(bull="hold", bear="hold", risk="hold"))
+
+    def at(self, when, prices=None):
+        prices = prices or PRICES
+        return self.b.tick(when, ask=self.HOLD, news=lambda *a, **k: {}, new_report=lambda c: False,
+                           price_fn=lambda syms: {s: {"price": prices[s]} for s in syms if s in prices},
+                           build=self.build, get=fake_get)
+
+    def first_meeting(self):
+        self.check()
+        self.alert(imp=4, aid="first001")
+        self.assertEqual(self.tick(self.HOLD)["meetings"], 1)
+
+    def test_high_news_two_days_later_waits(self):
+        self.first_meeting()
+        self.alert(imp=4, aid="second01", age_h=-47)                  # found NOW + 47 hours
+        st = self.at(NOW + timedelta(hours=48))
+        self.assertEqual((st["meetings"], st["cooled"]), (0, 1))
+        self.assertIn("KMI: High news waits", " ".join(st["notes"]))
+        self.assertIn("Again from Nov 27", " ".join(st["notes"]))
+
+    def test_major_news_still_calls_it_at_once(self):
+        self.first_meeting()
+        self.alert(imp=5, aid="second01", age_h=-23)
+        self.assertEqual(self.at(NOW + timedelta(hours=24))["meetings"], 1)
+
+    def test_a_ten_percent_move_still_calls_it(self):
+        self.first_meeting()
+        self.alert(imp=4, aid="second01", age_h=-23)
+        self.assertEqual(self.at(NOW + timedelta(hours=24), dict(PRICES, KMI=PRICES["KMI"] * 1.09))["meetings"], 0)
+        self.alert(imp=4, aid="third001", age_h=-24)
+        self.assertEqual(self.at(NOW + timedelta(hours=25), dict(PRICES, KMI=PRICES["KMI"] * 0.89))["meetings"], 1)
+
+    def test_after_three_days_high_news_calls_it_again(self):
+        self.first_meeting()
+        self.alert(imp=4, aid="second01", age_h=-71)
+        self.assertEqual(self.at(NOW + timedelta(hours=72))["meetings"], 1)
+
+    def test_a_held_headline_calls_the_meeting_when_the_cool_down_ends(self):
+        self.first_meeting()
+        self.alert(imp=4, aid="second01", age_h=-60)                  # found 60 hours after the meeting
+        self.assertEqual(self.at(NOW + timedelta(hours=61))["meetings"], 0)
+        self.assertEqual(self.at(NOW + timedelta(hours=73))["meetings"], 1)   # 13 hours old: still news
+
+    def test_other_stocks_are_not_held_back(self):
+        self.first_meeting()
+        self.b.add_watch("HIMS", "", "owner", NOW)
+        self.check("HIMS", when=NOW)
+        self.alert("HIMS", imp=4, aid="hims0001", age_h=-23)
+        self.alert(imp=4, aid="second01", age_h=-23)
+        st = self.at(NOW + timedelta(hours=24), dict(PRICES))
+        self.assertEqual((st["meetings"], st["cooled"]), (1, 1))
+        self.assertEqual(self.decisions()[-1]["symbol"], "HIMS")
+
+
 class ItsOwnSearchForIdeas(Base):
     def tickers(self):
         return json.loads(tw.fx("warren-sec-company-tickers.json"))
