@@ -478,6 +478,15 @@ def _retime(conn, paths, cfg, clip_id, start_by, end_by):
                          f"long - that would make it {end - start:.1f}s")
     if (start, end) == (c["start"], c["end"]):
         return start, end
+    # Only shorter: the clip and its copy without subtitles are trimmed as
+    # they are, in a second or two (render.trim). Anything trim cannot do
+    # exactly is cut again whole below, as before.
+    why_whole = None
+    if start >= c["start"] and end <= c["end"]:
+        try:
+            return _trim(conn, clip, video, c, start, end)
+        except render.CannotTrim as exc:
+            why_whole = str(exc)
     if not media.is_url(video["media_path"]) and not Path(video["media_path"]).is_file():
         raise ValueError(f"video {video['id']}'s source was deleted to save space (clipper cleanup "
                          f"--sources) - add the video again to change this clip's length")
@@ -511,7 +520,41 @@ def _retime(conn, paths, cfg, clip_id, start_by, end_by):
         raise
     kept.unlink(missing_ok=True)
     db.event(conn, "render", f"clip {clip['rank']} re-timed: {clock(start)}-{clock(end)} "
-             f"({end - start:.1f}s, was {c['end'] - c['start']:.1f}s)", video_id=video["id"], clip_id=clip_id)
+             f"({end - start:.1f}s, was {c['end'] - c['start']:.1f}s)"
+             + (f" - cut again whole: {why_whole}" if why_whole else ""), video_id=video["id"], clip_id=clip_id)
+    return start, end
+
+
+def _trim(conn, clip, video, c, start, end):
+    """A clip made shorter by trimming its video and its copy without
+    subtitles as they are - the subtitles burned in stay right, because the
+    picture under them is the same (owner, 2026-12-02). Both files are
+    trimmed before either is put in place, so a refusal changes nothing."""
+    out = Path(clip["path"])
+    clean = render.clean_path(out)
+    if not (out.is_file() and clean.is_file()):
+        raise render.CannotTrim("the clip or its copy without subtitles is not on disk")
+    offset, duration = round(start - c["start"], 3), round(end - start, 3)
+    with progress.Progress(out, duration) as shown:
+        shown.step("trimming the clip")
+        new = render.trim(out, offset, duration)
+        try:
+            new_clean = render.trim(clean, offset, duration)
+        except Exception:
+            new.unlink(missing_ok=True)
+            raise
+        new.replace(out)
+        new_clean.replace(clean)
+    info = media.probe(out)
+    meta = dict(json.loads(clip["meta"]), start=start, end=end, duration=info["duration"])
+    out.with_suffix(".json").write_text(json.dumps(meta, indent=1))
+    with conn:
+        conn.execute("UPDATE candidates SET start = ?, end = ? WHERE id = ?", (start, end, c["id"]))
+        conn.execute("UPDATE clips SET start = ?, end = ?, meta = ? WHERE id = ?",
+                     (start, end, db.as_json(meta), clip["id"]))
+    db.event(conn, "render", f"clip {clip['rank']} trimmed to {clock(start)}-{clock(end)} "
+             f"({end - start:.1f}s, was {c['end'] - c['start']:.1f}s) - no re-encode",
+             video_id=video["id"], clip_id=clip["id"])
     return start, end
 
 

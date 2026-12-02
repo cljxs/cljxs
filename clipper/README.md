@@ -138,6 +138,16 @@ it is sure of (`transcribe.fill`, `"fill_holes"` in config). Stretches over
     python -m clipper holes CLIP --listen     where a clip's captions go quiet, and what is said there
     python -m clipper fill VIDEO --recut      put a video's dropped sentences back, and in its clips
 
+## Change length (2026-12-02)
+
+Each clip card's **Change length** moves its start and end by 0.5 or 2
+seconds. Making a clip **shorter** trims its video and its copy without
+subtitles as they are - no re-encode, a second or two - because every clip
+has a keyframe every half second (`render.KEYFRAME_EVERY`). Making it
+longer, or moving the start of a clip made before 2026-12-02, cuts it again
+whole from the original video (minutes on the droplet); after that it has
+the keyframes too. One remake of a clip runs at a time.
+
 ## Approving and posting
 
 Every clip gets its words when it is rendered: a title, a caption and

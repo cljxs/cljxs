@@ -277,6 +277,12 @@ for framing. `python3 scripts/check-secrets.py` before every push.
   it). Each transcript is now filled (`transcribe.fill`); older videos with
   `clipper fill VIDEO --recut`. Update video shows a progress bar.
 
+- 2026-11-10: one remake of a clip at a time (`pipeline.one_remake`, NN.lock)
+  - two at once broke each other's files.
+- 2026-12-02: Change length that only shortens is a trim with no re-encode
+  (`render.trim`, `pipeline._trim`): every clip now has a keyframe every
+  0.5 s. Longer, or a later start on an older clip, is still a full cut.
+
 ## 8. Links
 
 - Repo (branch): https://github.com/cljxs/cljxs/tree/claude/ai-agent-ecosystem-setup-0280zz

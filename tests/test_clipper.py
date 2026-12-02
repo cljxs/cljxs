@@ -1275,6 +1275,75 @@ class Posting(EndToEnd):
         self.assertEqual((row["start"], row["end"]), (self.clip["start"], self.clip["end"]))
         self.assertEqual(path.stat().st_mtime_ns, mtime, "the video was not touched")
 
+    # Owner, 2026-12-02: Change length took minutes - "it's still the same
+    # video it's just starting or ending at a shorter time". Shorter is a trim
+    # of the files as they are, which needs a keyframe where the new start is.
+
+    def frames(self, path):
+        """Each frame, 16x28 grey - enough to tell one frame from another."""
+        r = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-vf", "scale=16:28",
+                            "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True, check=True)
+        n = 16 * 28
+        return [r.stdout[i:i + n] for i in range(0, len(r.stdout), n)]
+
+    def test_every_clip_has_a_keyframe_every_half_second(self):
+        self.ready()
+        path = Path(self.clip["path"])
+        for f in (path, render.clean_path(path)):
+            keys = [round(t, 3) for t, k in render.video_packets(f) if k]
+            dur = media.probe(f)["duration"]
+            self.assertEqual(keys, [n * render.KEYFRAME_EVERY for n in range(len(keys))], f.name)
+            self.assertGreaterEqual(keys[-1], dur - 2 * render.KEYFRAME_EVERY, f.name)
+        lines = [l["text"] for l in self.listing()["lines"]]
+        self.subs("--set-json", json.dumps(["Zebra fish"] + lines[1:]))       # Update video: burn()
+        self.assertTrue(render.keyframe_at(path, 1.0) and render.keyframe_at(path, 2.5),
+                        "and still after its subtitles are put in again")
+
+    def test_a_shorter_clip_is_trimmed_not_cut_again(self):
+        self.ready()
+        path = Path(self.clip["path"])
+        old, old_clean = self.frames(path), self.frames(render.clean_path(path))
+        old_cut, old_burn = pipeline.cut_clip, render.burn
+        self.addCleanup(setattr, pipeline, "cut_clip", old_cut)
+        self.addCleanup(setattr, render, "burn", old_burn)
+        pipeline.cut_clip = render.burn = lambda *a, **k: self.fail("encoded again")
+        code, said = self.cli("length", str(self.clip["id"]), "--start-by=1", "--end-by=-1.5")
+        self.assertEqual(code, 0, said)
+        for f, before in ((path, old), (render.clean_path(path), old_clean)):
+            now = self.frames(f)
+            self.assertEqual(now[0], before[30], f"{f.name} starts on the frame 1 s in, exactly")
+            self.assertLessEqual(abs(len(now) - (len(before) - 30 - 45)), 4, f"{f.name} ends 1.5 s sooner")
+            self.assertGreaterEqual(min(t for t, _k in render.video_packets(f)), 0.0,
+                                    f"{f.name} keeps nothing hidden before its start")
+        row = self.conn.execute("SELECT * FROM clips WHERE id = ?", (self.clip["id"],)).fetchone()
+        self.assertEqual((row["start"], row["end"]),
+                         (round(self.clip["start"] + 1, 2), round(self.clip["end"] - 1.5, 2)))
+        said = self.conn.execute("SELECT msg FROM events ORDER BY id DESC LIMIT 1").fetchone()[0]
+        self.assertIn("no re-encode", said)
+        self.assertFalse(list(path.parent.glob("*.part.*")), "nothing half-made left behind")
+
+    def test_a_clip_from_before_is_cut_again_to_start_later_and_trimmed_to_end_sooner(self):
+        self.ready()
+        path = Path(self.clip["path"])
+        for f in (path, render.clean_path(path)):     # as clips were made before: one keyframe every 250 frames
+            tmp = f.with_name("old-style.mp4")
+            subprocess.run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(f), "-c:v", "libx264",
+                            "-preset", "ultrafast", "-c:a", "copy", str(tmp)], check=True)
+            tmp.replace(f)
+        self.assertFalse(render.keyframe_at(path, 1.0))
+        cuts, real_cut = [], pipeline.cut_clip
+        self.addCleanup(setattr, pipeline, "cut_clip", real_cut)
+        pipeline.cut_clip = lambda *a, **k: cuts.append(1) or real_cut(*a, **k)
+        self.assertEqual(self.cli("length", str(self.clip["id"]), "--end-by=-1")[0], 0)
+        self.assertEqual(cuts, [], "an end needs no keyframe: trimmed")
+        self.assertEqual(self.cli("length", str(self.clip["id"]), "--start-by=1")[0], 0)
+        self.assertEqual(cuts, [1], "a start between keyframes is cut again whole")
+        said = self.conn.execute("SELECT msg FROM events ORDER BY id DESC LIMIT 1").fetchone()[0]
+        self.assertIn("cut again whole: 07.mp4 has no keyframe".replace("07", path.stem), said)
+        self.assertTrue(render.keyframe_at(path, 1.0), "and has its keyframes from now on")
+        self.assertEqual(self.cli("length", str(self.clip["id"]), "--end-by=2")[0], 0)
+        self.assertEqual(cuts, [1, 1], "longer is always cut again: those seconds are not in the clip")
+
     def test_one_remake_of_a_clip_at_a_time(self):
         # Owner, 2026-11-10, Change length: "ffmpeg failed (254) ... Unable to
         # re-open 07.recut.part.mp4 output file for shifting data ... Error

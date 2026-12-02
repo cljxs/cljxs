@@ -135,6 +135,18 @@ def video_filter(mode, src_w, src_h, ass_name, fps, wm=None, plan=None, clean=Fa
 
 CLEAN_CRF_BETTER = 3     # the copy is encoded once more later, so it starts sharper
 
+# A keyframe every half second of the clip's own clock (owner, 2026-12-02:
+# Change length took minutes, "it's still the same video it's just starting
+# or ending at a shorter time"). Shortening a clip is then a trim of the file
+# as it is - no re-encode, about a second - because a trim that starts on a
+# keyframe needs nothing before it. With x264's usual keyframes (every ~8 s)
+# the trimmed file kept the seconds before the new start hidden behind an
+# edit list, which an app that ignores the list would show. The Change length
+# buttons move by 0.5 and 2 s, so every start they can reach is on a
+# keyframe. Measured on real footage: 14% larger files, no slower to encode.
+KEYFRAME_EVERY = 0.5
+KEYFRAMES = ["-force_key_frames", f"expr:gte(t,n_forced*{KEYFRAME_EVERY})"]
+
 
 def command(src, out_name, start, end, info, ass_name, cfg, wm=None, plan=None, clean_name=None):
     """wm: (path, (w, h, x, y)) or None. The watermark's -i comes before -t,
@@ -143,7 +155,7 @@ def command(src, out_name, start, end, info, ass_name, cfg, wm=None, plan=None, 
     subtitles there, from the same pass."""
     af = f"loudnorm=I={cfg['loudness_lufs']}:TP=-1.5:LRA=11,aresample=48000"
     extra = ["-i", str(wm[0])] if wm else []
-    out = ["-c:v", "libx264", "-preset", cfg["x264_preset"], "-crf", str(cfg["x264_crf"]),
+    out = ["-c:v", "libx264", "-preset", cfg["x264_preset"], "-crf", str(cfg["x264_crf"]), *KEYFRAMES,
            "-pix_fmt", "yuv420p", "-af", af, "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"]
     cmd = ["ffmpeg", "-nostdin", "-y", "-v", "error",
            "-ss", f"{start:.3f}", *media.input_args(src), *extra, "-t", f"{end - start:.3f}",
@@ -175,11 +187,63 @@ def burn(clean, out_path, ass_text, cfg, progress=None):
         progress.step("putting in the subtitles", measured=True)
     media.run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(clean), "-vf", f"ass={ass_name}",
                "-map", "0:v:0", "-map", "0:a:0?",
-               "-c:v", "libx264", "-preset", cfg["x264_preset"], "-crf", str(cfg["x264_crf"]),
+               "-c:v", "libx264", "-preset", cfg["x264_preset"], "-crf", str(cfg["x264_crf"]), *KEYFRAMES,
                "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", tmp.name],
               cwd=out_path.parent, progress_file=progress.ffmpeg if progress else None)
     tmp.replace(out_path)
     return media.probe(out_path)
+
+
+class CannotTrim(ValueError):
+    """The file cannot be shortened as it is; it has to be cut again."""
+
+
+def video_packets(path):
+    """[(pts seconds, is_keyframe)] for a file's video, read from its index -
+    nothing is decoded. ffprobe's csv line is "0.500000,K__" (real sample,
+    2026-12-02); a packet with no time is skipped."""
+    r = media.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                   "packet=pts_time,flags", "-of", "csv=p=0", str(path)])
+    out = []
+    for line in r.stdout.splitlines():
+        t, _, flags = line.strip().partition(",")
+        try:
+            out.append((float(t), flags.startswith("K")))
+        except ValueError:
+            continue
+    return out
+
+
+def keyframe_at(path, t, fps=30):
+    """Whether the file has a keyframe at t seconds (within half a frame)."""
+    return any(k and abs(pts - t) < 0.5 / fps for pts, k in video_packets(path))
+
+
+def trim(path, offset, duration):
+    """The file from `offset` for `duration` seconds, copied as it is - no
+    re-encode - into NN.part.mp4 beside it, which is returned for the caller
+    to put in place. Refused (CannotTrim, nothing left behind) if the start is
+    not on a keyframe, if the copy keeps hidden frames before its start, or if
+    it does not come out the length asked."""
+    path = Path(path)
+    if offset > 0 and not keyframe_at(path, offset):
+        raise CannotTrim(f"{path.name} has no keyframe at {offset:.2f}s - made before clips had one "
+                         f"every {KEYFRAME_EVERY:g}s")
+    tmp = path.with_name(path.stem + ".part.mp4")
+    media.run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-ss", f"{offset:.3f}", "-i", str(path),
+               "-t", f"{duration:.3f}", "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
+               "-movflags", "+faststart", str(tmp)])
+    try:
+        first = min((pts for pts, _k in video_packets(tmp)), default=None)
+        got = media.probe(tmp)["duration"]
+        if first is None or first < -0.001:
+            raise CannotTrim(f"the trimmed {path.name} would keep {-(first or 0):.2f}s hidden before its start")
+        if abs(got - duration) > 0.25:
+            raise CannotTrim(f"the trimmed {path.name} came out {got:.2f}s, not {duration:.2f}s")
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+    return tmp
 
 
 def has_transparency(path):
