@@ -253,9 +253,25 @@ def position(abbr):
     return None
 
 
+def shots_of(stats, labels):
+    """Scoring chances: field-goal attempts + 0.44 x free-throw attempts (a
+    trip to the line is about 0.44 of a possession), from "made-attempted"
+    cells. None when the box score does not say."""
+    def attempts(label):
+        if label not in labels:
+            raise ValueError(label)
+        return float(str(stats[labels.index(label)]).split("-")[1])
+    try:
+        return round(attempts("FG") + 0.44 * attempts("FT"), 2)
+    except (ValueError, IndexError, TypeError):
+        return None
+
+
 def rows_from(summary):
-    """[[team, opp, athlete_id, name, pos, minutes, points], ...] for every
-    player in a finished game's box score - the one shape the store keeps."""
+    """[[team, opp, athlete_id, name, pos, minutes, points, shots], ...] for
+    every player in a finished game's box score - the one shape the store
+    keeps. `shots` (2026-12-03, the usage step) is the eighth: rows stored
+    before it have seven, and fill_shots reads their games again."""
     teams = (summary.get("boxscore") or {}).get("players") or []
     abbrs = [((t.get("team") or {}).get("abbreviation")) for t in teams]
     out = []
@@ -277,7 +293,8 @@ def rows_from(summary):
                 except (TypeError, ValueError):
                     continue
                 out.append([team, opp, str(ath.get("id")), ath.get("displayName"),
-                            position((ath.get("position") or {}).get("abbreviation")), minutes, pts])
+                            position((ath.get("position") or {}).get("abbreviation")), minutes, pts,
+                            shots_of(stats, labels)])
     return out
 
 
@@ -346,6 +363,31 @@ def update_store(since=None, until=None, get=None, store=None, sleep=time.sleep)
     return store, added
 
 
+def fill_shots(store, get=None, sleep=time.sleep):
+    """Shot attempts for games saved before rows carried them (2026-12-03):
+    each such game's box score is read once more and its rows replaced. A
+    game whose new rows still lack a figure keeps None there, so it is not
+    read again. Returns how many games were filled."""
+    get = get or espn().get
+    old = [gid for gid, g in store.get("games", {}).items() if any(len(r) < 8 for r in g.get("rows") or [])]
+    filled = 0
+    for gid in old:
+        try:
+            rows = rows_from(get(f"{espn().BASE}/basketball/nba/summary?event={gid}"))
+        except Exception as exc:
+            print(f"ace-props: box score {gid} not re-read - {exc}", file=sys.stderr)
+            continue
+        if rows:
+            store["games"][gid]["rows"] = rows
+            filled += 1
+            if filled % SAVE_EVERY == 0:
+                _write(STORE, store)
+        sleep(GAP)
+    if filled:
+        _write(STORE, store)
+    return filled
+
+
 # ------------------------------------------------------------------ the rule
 
 def season_start(day):
@@ -366,7 +408,7 @@ def defense(store, before=None):
         if (before and g["date"] >= before) or g["date"] < since:
             continue
         allowed = {}
-        for team, opp, _aid, _name, pos, minutes, pts in g["rows"]:
+        for team, opp, _aid, _name, pos, minutes, pts, *_shots in g["rows"]:
             if pos in POSITIONS and opp:
                 allowed.setdefault(opp, {p: 0 for p in POSITIONS})[pos] += pts
         for team, by in allowed.items():
@@ -384,7 +426,7 @@ def players(store):
     team and position from his latest game."""
     out = {}
     for g in sorted(store.get("games", {}).values(), key=lambda g: g["date"]):
-        for team, opp, aid, name, pos, minutes, pts in g["rows"]:
+        for team, opp, aid, name, pos, minutes, pts, *_shots in g["rows"]:
             p = out.setdefault(aid, {"games": []})
             p.update(name=name, team=team, pos=pos or p.get("pos"))
             p["games"].append((g["date"], opp, minutes, pts))
@@ -398,7 +440,7 @@ def game_board(event, ladder, store_players, dfn, state):
     scale (defence_factor), not a cut-off (owner, 2026-12-03, option C)."""
     comp = event["competitions"][0]
     teams = {t["homeAway"]: t["team"]["abbreviation"] for t in comp["competitors"]}
-    lg = league_ppm(state)
+    lg, pps = league_ppm(state), league_pps(state)
     rows = []
     for aid, rungs in ladder.items():
         p = store_players.get(aid)
@@ -415,11 +457,11 @@ def game_board(event, ladder, store_players, dfn, state):
             continue
         d = dfn.get(pos) or {}
         allowed = state["allowed"].get((opp, pos), (0, 0, 0))
-        games = [(m, pts) for _o, m, pts in state["hist"].get(aid, [])]
+        games = [(m, pts, sh) for _o, m, pts, sh in state["hist"].get(aid, [])]
         row = {"athlete_id": aid, "name": p["name"], "team": p["team"], "opp": opp, "pos": pos,
                "opp_rank": (d.get("rank") or {}).get(opp), "opp_allowed": (d.get("allowed") or {}).get(opp),
                "def_factor": round(defence_factor(allowed, lg.get(pos)), 3),
-               "rungs": [judge_model(line, price, games, allowed, lg.get(pos)) for line, price in rungs],
+               "rungs": [judge_model(line, price, games, allowed, lg.get(pos), pps) for line, price in rungs],
                "best": None, "why": ""}
         ok = [r for r in row["rungs"] if r["clears"]]
         # The shortest price inside the band (owner, 2026-12-03); a tie, the one worth more.
@@ -617,8 +659,11 @@ def run(part=None, dry=False, get=None, now=None):
     now = now or utc_now()
     part = part or part_of(et_time.to_eastern(now))
     store, added = update_store(since=_resume_from(), get=get)
+    filled = fill_shots(store, get)
     b = book()
     lines = [f"box scores: {added} new game(s), {len(store['games'])} stored"]
+    if filled:
+        lines.append(f"box scores: shot attempts added to {filled} older game(s)")
     lines += settle(store, b, now)
     doc = scan(part, get, store, now)
     open_bets, settled, _f = props_bets(b)
@@ -746,6 +791,7 @@ SPREAD_PRIOR_GAMES = 20        # ...weighted as this many games against his own
                                # Chosen 2026-12-03 on the first half of the season's days and judged on
                                # the second: at 1.4 / 8 it said 6% for what happened 11.6% and 85% for
                                # 77% - too sure, which would make fake worth for the band.
+PPS_PRIOR_SHOTS = 100         # his points a shot, pulled toward the league's by this many shots
 REPLAY_LINES = (5, 8, 10, 12, 15, 18, 20, 22, 25, 28, 30, 35, 40)
 REPLAY_DRAWS = 500
 
@@ -775,15 +821,29 @@ def defence_factor(allowed, league):
     return 1 + (raw - 1) * n / (n + DEF_SHRINK_GAMES)
 
 
-def model_forecast(games, allowed, league):
+def model_forecast(games, allowed, league, league_pps=None):
     """(expected points, spread) for his next game, or None with fewer than
-    MODEL_MIN_GAMES played. games: his (minutes, points), oldest first."""
+    MODEL_MIN_GAMES played. games: his (minutes, points[, shots]), oldest
+    first. With shots on every game (the usage step, 2026-12-03 - better than
+    points a minute by more than luck on the season's second half): his
+    shots a minute (recent games weigh more) x minutes x points a shot,
+    pulled toward the league's by PPS_PRIOR_SHOTS. Without them, points a
+    minute, as before."""
     if len(games) < MODEL_MIN_GAMES:
         return None
-    ppm, mins = weighted_ppm(games), expected_minutes(games)
+    mp = [(g[0], g[1]) for g in games]
+    ppm, mins = weighted_ppm(mp), expected_minutes(mp)
     if not ppm or not mins:
         return None
-    mu = ppm * mins * defence_factor(allowed, league)
+    dfac = defence_factor(allowed, league)
+    shots = [g[2] if len(g) > 2 else None for g in games]
+    if league_pps and all(x is not None for x in shots):
+        spm = weighted_ppm([(m, sh) for (m, _p), sh in zip(mp, shots)])
+        pps = (sum(p for _m, p in mp) + PPS_PRIOR_SHOTS * league_pps) / (sum(shots) + PPS_PRIOR_SHOTS)
+        mu = (spm or 0) * mins * pps * dfac
+    else:
+        mu = ppm * mins * dfac
+    games = mp
     avg_min = sum(m for m, _p in games) / len(games)
     resid = [p - ppm * avg_min for _m, p in games]
     own = sum(r * r for r in resid) / len(resid)
@@ -799,11 +859,11 @@ def chance_over(mu, sd, line):
 
 
 def model_state():
-    """What the model knows: each player's (opponent, minutes, points) this
-    season, what each defence gave up to each position (points, minutes,
+    """What the model knows: each player's (opponent, minutes, points, shots)
+    this season, the league's points and shots (points a shot), what each defence gave up to each position (points, minutes,
     games), the league's points and minutes by position, and each defence's
     points allowed a game to a position (for the bottom-10 lists)."""
-    return {"hist": {}, "allowed": {}, "league": {}, "per_game": {}}
+    return {"hist": {}, "allowed": {}, "league": {}, "per_game": {}, "shots": [0.0, 0.0]}
 
 
 def model_add_game(state, rows):
@@ -811,10 +871,15 @@ def model_add_game(state, rows):
     live bot and the replay both learn from a game."""
     hist, allowed, league, per_game = state["hist"], state["allowed"], state["league"], state["per_game"]
     seen = {}
-    for team, opp, aid, name, pos, minutes, pts in rows:
+    for row in rows:
+        team, opp, aid, name, pos, minutes, pts = row[:7]
+        shots = row[7] if len(row) > 7 else None
         if minutes <= 0 or pos not in POSITIONS:
             continue
-        hist.setdefault(aid, []).append((opp, minutes, pts))
+        hist.setdefault(aid, []).append((opp, minutes, pts, shots))
+        if shots:
+            state["shots"][0] += pts
+            state["shots"][1] += shots
         a = allowed.get((opp, pos), (0, 0, 0))
         allowed[(opp, pos)] = (a[0] + pts, a[1] + minutes, a[2])
         l = league.get(pos, (0, 0))
@@ -830,6 +895,11 @@ def league_ppm(state):
     return {pos: (v[0] / v[1] if v[1] else None) for pos, v in state["league"].items()}
 
 
+def league_pps(state):
+    pts, shots = state.get("shots") or (0, 0)
+    return pts / shots if shots else None
+
+
 def model_state_before(store, day):
     """The state from this season's games played before `day` (Eastern)."""
     state = model_state()
@@ -840,12 +910,12 @@ def model_state_before(store, day):
     return state
 
 
-def judge_model(line, price, games, allowed, league):
+def judge_model(line, price, games, allowed, league, pps=None):
     """One rung by the minutes model (2026-12-03, the owner's option C): its
     chance, pulled SHRINK of the way to the price as the hit rate was, and
     the price's worth at that chance inside the WORTH band."""
     q = implied(price)
-    fc = model_forecast(games, allowed, league)
+    fc = model_forecast(games, allowed, league, pps)
     out = {"line": line, "price": price, "market_pct": q, "games": len(games), "model_pct": None, "mu": None,
            "p_used": None, "edge_pts": None, "worth_pct": None, "clears": False, "why": ""}
     if q is None:
@@ -897,26 +967,27 @@ def replay_model(store, draws=REPLAY_DRAWS, seed=LUCK_SEED, collect=None):
     for eid, g in games:
         by_day.setdefault(g["date"], []).append((eid, g))
     for day in sorted(by_day):
-        lg = league_ppm(state)
+        lg, pps = league_ppm(state), league_pps(state)
         bottom = {}
         for pos in POSITIONS:
             avg = {t: sum(x) / len(x) for (t, p), x in per_game.items() if p == pos and x}
             bottom[pos] = set(sorted(avg, key=lambda t: (-avg[t], t))[:BOTTOM])
         for eid, g in by_day[day]:
-            for team, opp, aid, name, pos, minutes, pts in g["rows"]:
+            for team, opp, aid, name, pos, minutes, pts, *_shots in g["rows"]:
                 if minutes <= 0 or pos not in POSITIONS:
                     continue
                 mine = hist.get(aid, [])
-                fc = model_forecast([(m, p) for _o, m, p in mine], allowed.get((opp, pos), (0, 0, 0)), lg.get(pos))
+                fc = model_forecast([(m, p, sh) for _o, m, p, sh in mine], allowed.get((opp, pos), (0, 0, 0)),
+                                    lg.get(pos), pps)
                 if not fc:
                     continue
-                avg_pts = sum(p for _o, _m, p in mine) / len(mine)
-                vs_bottom = [p for o, _m, p in mine if o in bottom[pos]]
+                avg_pts = sum(p for _o, _m, p, _sh in mine) / len(mine)
+                vs_bottom = [p for o, _m, p, _sh in mine if o in bottom[pos]]
                 for line in REPLAY_LINES:
                     if not 0.5 * avg_pts <= line <= 1.6 * avg_pts:
                         continue
                     hit = 1.0 if pts >= line else 0.0
-                    simple = (sum(1 for _o, _m, p in mine if p >= line) + 0.5) / (len(mine) + 1)
+                    simple = (sum(1 for _o, _m, p, _sh in mine if p >= line) + 0.5) / (len(mine) + 1)
                     cur = None
                     if opp in bottom[pos] and vs_bottom:
                         cur = sum(1 for p in vs_bottom if p >= line) / len(vs_bottom)
@@ -1081,7 +1152,8 @@ def main(argv=None):
         print(f"{len(doc['games'])} game(s) on the board, {n} player(s) clearing the bar")
     elif a.cmd == "boxscores":
         store, added = update_store(since=a.since or _resume_from())
-        print(f"{added} game(s) added; {len(store['games'])} stored")
+        filled = fill_shots(store)
+        print(f"{added} game(s) added; {filled} given shot attempts; {len(store['games'])} stored")
     elif a.cmd == "board":
         print(json.dumps(board_json()))
     elif a.cmd == "replay-model":

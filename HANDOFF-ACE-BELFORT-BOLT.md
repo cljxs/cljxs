@@ -210,6 +210,17 @@ out: on the second half it moved Brier 0.2010 to 0.2009 and over-corrected the
 ends. On the 2026-12-03 slate it judged 378 lines, 81 inside the band; the
 shortest-price choice lands near the -400 cap (Davion Mitchell 10+ at -396).
 
+Step 2 (option C: a factor goes in only if the replay shows it helps, judged on
+the season's second half with whole-game luck ranges). Usage went in: points =
+his shots a minute (FGA + 0.44 FTA, recent games weigh more) x minutes x his
+points a shot, pulled toward the league's by 100 shots (`PPS_PRIOR_SHOTS`) x
+the defence scale. Second half 0.2010 -> 0.1996 (luck -0.0023 to -0.0005);
+all lines 0.2013 -> 0.1983. Pace (+0.0002) and a starter teammate out
+(-0.0002) were inside luck and left out. Box-score rows carry shots as an
+eighth figure (`shots_of`); rows saved before have seven and `fill_shots`
+reads those games once more (each run, and `boxscores`). A player with any
+game lacking shots, or no league figure yet, falls back to points a minute.
+
 **Line Shopper (2026-11-11, owner, from WinnerOdds' True Odds Calculator):**
 `scripts/ace-shop.py`. Pinnacle's moneyline with its margin taken out five
 ways (equal margin, additive, Shin, odds ratio, log - the page's methods;

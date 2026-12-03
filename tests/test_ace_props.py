@@ -104,7 +104,7 @@ class TheLadderAndTheBoxScore(PropsCase):
     def test_every_player_in_a_real_box_score(self):
         rows = self.p.rows_from(SUMMARY)
         boozer = next(r for r in rows if r[3] == "Cameron Boozer")
-        self.assertEqual(boozer, ["MEM", "GS", "5041935", "Cameron Boozer", "F", 37, 25])
+        self.assertEqual(boozer, ["MEM", "GS", "5041935", "Cameron Boozer", "F", 37, 25, 16.96])
         self.assertEqual({r[0] for r in rows}, {"MEM", "GS"})
         self.assertTrue(all(r[4] in ("G", "F", "C") for r in rows), "ESPN labels G, F and C")
 
@@ -549,6 +549,53 @@ class TheMinutesModel(PropsCase):
         self.assertLess(r["brier"]["new"], 0.1, "20 every night is easy to forecast")
         self.assertTrue(any(c["happened"] for c in r["calibration"]))
         self.assertIn("Replay since", self.p.replay_lines(r)[0])
+
+
+class TheUsageStep(PropsCase):
+    """Owner, 2026-12-03, option C step 2: add a factor only if the replay
+    shows it helps. Usage did (Brier 0.2010 -> 0.1996 on the season's
+    second half, luck range -0.0023 to -0.0005); pace and a teammate out did
+    not. So: his shots a minute x minutes x points a shot, pulled toward the
+    league's. Rows saved before shots were kept carry seven figures and are
+    read again once."""
+
+    def test_shots_are_field_goal_tries_and_some_free_throws(self):
+        rows = self.p.rows_from(SUMMARY)
+        boozer = [r for r in rows if r[3] == "Cameron Boozer"][0]
+        self.assertEqual(boozer[7], 16.96, "6-13 FG, 9-9 FT: 13 + 0.44 x 9")
+        self.assertIsNone(self.p.shots_of(["30", "12"], ["MIN", "PTS"]), "no FG column: unknown, not zero")
+
+    def test_a_hot_shooter_is_pulled_toward_the_league(self):
+        hot = [(30, 20, 10)] * 10                       # 20 points on 10 shots a night
+        with_usage = self.p.model_forecast(hot, (0, 0, 0), 0.5, league_pps=1.0)[0]
+        self.assertAlmostEqual(with_usage, 15.0, msg="(200 + 100) / (100 + 100) = 1.5 a shot, x 10 shots")
+        self.assertAlmostEqual(self.p.model_forecast(hot, (0, 0, 0), 0.5)[0], 20.0, msg="no league figure: points a minute")
+        old_rows = [(30, 20)] * 10
+        self.assertAlmostEqual(self.p.model_forecast(old_rows, (0, 0, 0), 0.5, league_pps=1.0)[0], 20.0,
+                               msg="games without shots: points a minute, as before")
+        one_missing = [(30, 20, 10)] * 9 + [(30, 20, None)]
+        self.assertAlmostEqual(self.p.model_forecast(one_missing, (0, 0, 0), 0.5, league_pps=1.0)[0], 20.0)
+
+    def test_the_league_figure_counts_only_rows_with_shots(self):
+        state = self.p.model_state()
+        self.p.model_add_game(state, [["AAA", "BBB", "S", "Star", "F", 30, 20]])
+        self.assertIsNone(self.p.league_pps(state))
+        self.p.model_add_game(state, [["AAA", "BBB", "S", "Star", "F", 30, 30, 20.0]])
+        self.assertEqual(self.p.league_pps(state), 1.5)
+        self.assertEqual(state["hist"]["S"], [("BBB", 30, 20, None), ("BBB", 30, 30, 20.0)])
+
+    def test_older_games_are_read_once_more_for_their_shots(self):
+        store = {"games": {"401909850": {"date": "2026-10-25",
+                                         "rows": [r[:7] for r in self.p.rows_from(SUMMARY)]}}}
+        calls = []
+        get = lambda url: calls.append(url) or SUMMARY
+        self.assertEqual(self.p.fill_shots(store, get, sleep=lambda s: None), 1)
+        self.assertTrue(all(len(r) == 8 for r in store["games"]["401909850"]["rows"]))
+        self.assertIn("event=401909850", calls[0])
+        self.assertEqual(self.p.fill_shots(store, get, sleep=lambda s: None), 0)
+        self.assertEqual(len(calls), 1, "not read again")
+        saved = json.loads((self.root / "agents/ace/data/props-boxscores.json").read_text())
+        self.assertEqual(len(saved["games"]["401909850"]["rows"][0]), 8)
 
 
 class WhereItShowsAndWhenItRuns(unittest.TestCase):

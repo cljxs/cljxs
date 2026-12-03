@@ -132,8 +132,8 @@ function draw() {
     ['Today', `<span class="v num">${s.today || 0}/${s.cap || 2}</span>`],
     [s.stop_from ? `Beat the close · since ${esc(s.stop_from.slice(5))}` : 'Beat the close', `<span class="v num">${has(s.avg_clv_pct) ? `${pp(s.avg_clv_pct)}%` : '—'}</span>`],
   ].map(([l, v]) => `<div><div class="l">${l}</div>${v}</div>`).join('');
-  $('rule').innerHTML = `Each line's chance comes from the minutes model: his points a minute this season (recent games
-    count more) × his minutes over his last 5 games × how many points a minute the opponent gives up to his position
+  $('rule').innerHTML = `Each line's chance comes from the minutes model: his shots a minute this season (recent games
+    count more) × his minutes over his last 5 games × his points a shot (pulled toward the league's) × how many points a minute the opponent gives up to his position
     (G, F or C) against the league. That chance is pulled ${Math.round((r.shrink || 0) * 100)}% toward the price, and at it the price must be worth
     +${r.worth_min_pct}% to +${r.worth_max_pct}% (more is too good to be true - the market likely knows something); of the lines
     inside that band it bets the shortest price. Prices ${r.max_favourite} to +${r.max_longshot} only. At most ${r.cap} bets a day, ${money(r.stake)} each, from Ace's bankroll - kept out of his
