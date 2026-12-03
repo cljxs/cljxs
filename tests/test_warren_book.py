@@ -293,6 +293,21 @@ class AGivenFigureMayBeRounded(Base):
         self.assertEqual(self.b._new_figures("A $438 target and a 90-day slide.", self.GIVEN), ["438", "90"])
         self.assertEqual(self.b._new_figures("It trades at $160.", self.GIVEN), ["160"])      # near is not the same
 
+    def test_the_bulls_real_lrcx_answer_now_stands(self):
+        # His Round 1 answer on 2026-12-02, as the page showed it. The targets in
+        # his evidence come from analysts() ("low $153.00, high $438.00"); the
+        # price is rounded by him from cents (taken here as $199.42).
+        said = {"vote": "buy", "line": "buy", "confidence": 3, "why": (
+            "Warren's check is Buy with every step Green. Lam grew sales +26% against rivals' +8.1% average, holds more "
+            "cash than debt (-0.4x leverage), and trades at 19.6x forward earnings, about $199 versus a $153-$438 range. "
+            "The weak market (QQQ and SPY below falling 50-day averages) matches the buy line's 'price drop from general "
+            "market fear', though no news confirms the cause. Analysts' average target is $378.57.")}
+        given = ("price $199.42. sales growth +26%, rivals +8.1%. leverage -0.4x. forward P/E 19.6x. "
+                 f"analysts' average price target ${378.57:,.2f} (low ${153:,.2f}, high ${438:,.2f}). 50-day average.")
+        vote, problem = self.b.vote_or_why(json.dumps(said), given, 3)
+        self.assertEqual(problem, "")
+        self.assertEqual(vote["vote"], "buy")
+
     def test_the_vote_reader_uses_it(self):
         why = "At $153 it is 23% below the $199 high. Warren's checklist is green and the dip looks like market fear."
         vote, problem = self.b.vote_or_why(json.dumps({"vote": "buy", "line": "buy", "why": why}), self.GIVEN, 3)
