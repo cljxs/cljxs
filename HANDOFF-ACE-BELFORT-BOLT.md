@@ -180,6 +180,15 @@ counted on bets placed since the 2026-11-03 rule change (`STOP_FROM`; the old
 rule had lost its $1,000, 0-10, and the owner chose a fresh count).
 Logged in the preregistration as not a rule change. `ace-props.py show`.
 
+Since 2026-12-04 (owner: "what odds would it need to be a CLV of +1.5-+19%,
+that what i want it betting") the bar is a worth band, not +2 points: at the
+shrunk chance the price must be worth +1.5% to +19% (decimal x chance - 1).
+Over +19% is refused as too good to be true - the market likely knows
+something. Of the rungs inside the band it bets the shortest price; across
+players the likeliest first. Replay on the 37 bets since 2026-11-03: 34 were
+"worth" over +19% by its own numbers. `STOP_FROM` moved to 2026-12-04, so
+the stop, the "since" tiles and the What's-winning box count the new rule only.
+
 **Line Shopper (2026-11-11, owner, from WinnerOdds' True Odds Calculator):**
 `scripts/ace-shop.py`. Pinnacle's moneyline with its margin taken out five
 ways (equal margin, additive, Shin, odds ratio, log - the page's methods;

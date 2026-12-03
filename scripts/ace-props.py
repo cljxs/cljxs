@@ -27,7 +27,16 @@ day is mostly the luckiest one):
     amount of games needed for a bet" - last season's games were most of
     every hit rate, and a player's role changes between seasons);
   * no price shorter than MAX_FAVOURITE or longer than MAX_LONGSHOT;
-  * the shrunk chance must clear the price's own by GAP_MIN_PTS.
+  * the price must be worth WORTH_MIN_PCT to WORTH_MAX_PCT at the shrunk
+    chance - decimal x chance - 1 (owner, 2026-12-03: "what odds would it
+    need to be a CLV of +1.5-+19%, that what i want it betting"). Under
+    the floor it is not worth it; over the ceiling it is too good to be
+    true - the market most likely knows something (an injury, a role) the
+    box scores do not. Until 2026-12-03 the bar was +2 points of chance and
+    nothing capped it: 34 of 37 bets since 2026-11-03 were "worth" over
+    +19% by the bot's own numbers. Of the rungs inside the band it takes
+    the shortest price (the owner's choice), and across players the most
+    likely to land.
 
 THE DATA is free and ESPN's: DraftKings' "Points Milestones" ladder with its
 prices (sports.core.api.espn.com propBets - for the NBA they carry prices),
@@ -77,10 +86,12 @@ LADDER = "Points Milestones"   # DraftKings' 15+ / 20+ / 25+ ladder, as ESPN nam
 
 DAILY_CAP = 2                  # bets a day (Eastern, by when placed) - the owner's number
 STOP_USD = 1000.0              # settled props losses that pause props; Ace's own betting is untouched
-STOP_FROM = "2026-11-03"       # ...counted from bets placed this Eastern day on: the rule changed
+STOP_FROM = "2026-12-04"       # ...counted from bets placed this Eastern day on: the rule changed
+                               # (2026-11-03: this season's games only; 2026-12-04: the worth band)
                                # then, and the old rule's $1,000 is not the new one's (owner: "A")
 SHRINK = 0.6                   # the same 60% as Ace's, its own number: one never moves the other
-GAP_MIN_PTS = 2.0
+WORTH_MIN_PCT = 1.5            # the price's worth at the shrunk chance, in %: at least this...
+WORTH_MAX_PCT = 19.0           # ...and no more than this (owner, 2026-12-03)
 MAX_FAVOURITE = -400           # an 80% price: past it one loss costs four wins
 MAX_LONGSHOT = 400             # a 20% price
 BOTTOM = 10                    # "bottom 10 in the league at defending that position"
@@ -164,6 +175,12 @@ def implied(american):
     if a >= 100:
         return round(100 / (a + 100) * 100, 2)
     return None
+
+
+def decimal_of(american):
+    """The decimal price: what a 1-unit stake returns, stake included."""
+    a = float(american)
+    return 1 + (a / 100 if a > 0 else 100 / -a)
 
 
 def ladder_from(items):
@@ -372,24 +389,28 @@ def judge(rung_line, price, games, against):
     q = implied(price)
     hit = round(sum(1 for g in played if g[3] >= rung_line) / n * 100, 1) if n else None
     out = {"line": rung_line, "price": price, "market_pct": q, "games": n, "hit_pct": hit,
-           "p_used": None, "edge_pts": None, "clears": False, "why": ""}
+           "p_used": None, "edge_pts": None, "worth_pct": None, "clears": False, "why": ""}
     if q is None:
         out["why"] = "no price"
     elif n == 0:
         out["why"] = "no game against these defences this season"
     else:
         p_used = round(q + (1 - SHRINK) * (hit - q), 1)
-        out.update(p_used=p_used, edge_pts=round(p_used - q, 1))
+        worth = round((decimal_of(price) * p_used / 100 - 1) * 100, 1)
+        out.update(p_used=p_used, edge_pts=round(p_used - q, 1), worth_pct=worth)
+        said = f"cleared it {hit:g}% of {n}; counted as {p_used:g}% against the price's {q:g}%"
         if price < 0 and price < MAX_FAVOURITE:
             out["why"] = f"{price} is shorter than {MAX_FAVOURITE}"
         elif price > 0 and price > MAX_LONGSHOT:
             out["why"] = f"+{price} is longer than +{MAX_LONGSHOT}"
-        elif out["edge_pts"] < GAP_MIN_PTS:
-            out["why"] = (f"cleared it {hit:g}% of {n}; counted as {p_used:g}% against the price's "
-                          f"{q:g}% - {out['edge_pts']:+.1f} pts, the bar is +{GAP_MIN_PTS:g}")
+        elif worth < WORTH_MIN_PCT:
+            out["why"] = f"{said} - worth {worth:+.1f}%, under the +{WORTH_MIN_PCT:g}% floor"
+        elif worth > WORTH_MAX_PCT:
+            out["why"] = (f"{said} - worth {worth:+.1f}%, over +{WORTH_MAX_PCT:g}%: too good to be true, "
+                          f"the market likely knows something")
         else:
             out["clears"] = True
-            out["why"] = f"cleared it {hit:g}% of {n}; counted as {p_used:g}% vs {q:g}%: {out['edge_pts']:+.1f} pts"
+            out["why"] = f"{said}: worth {worth:+.1f}%"
     return out
 
 
@@ -422,7 +443,8 @@ def game_board(event, ladder, store_players, dfn, since=None):
             mine = [g for g in p["games"] if not since or g[0] >= since]
             row["rungs"] = [judge(line, price, mine, set(d["bottom"])) for line, price in rungs]
             ok = [r for r in row["rungs"] if r["clears"]]
-            row["best"] = max(ok, key=lambda r: r["edge_pts"]) if ok else None
+            # The shortest price inside the band (owner, 2026-12-03); a tie, the one worth more.
+            row["best"] = max(ok, key=lambda r: (r["market_pct"] or 0, r["worth_pct"] or 0)) if ok else None
             row["why"] = row["best"]["why"] if row["best"] else "no rung clears the bar"
         rows.append(row)
     rows.sort(key=lambda r: (r.get("best") is None, -((r.get("best") or {}).get("edge_pts") or 0), str(r.get("name"))))
@@ -456,8 +478,9 @@ def placed_on(bets, day):
 
 
 def pick(boards, open_bets, settled, day, now=None):
-    """The bets to place now: the best clearing rung per player, best edge
-    first, one per game and per player a day, up to DAILY_CAP a day."""
+    """The bets to place now: each player's clearing rung (the shortest price
+    in the worth band), the most likely to land first, one per game and per
+    player a day, up to DAILY_CAP a day."""
     now = now or utc_now()
     if stop_reason(settled):
         return [], stop_reason(settled)
@@ -474,9 +497,9 @@ def pick(boards, open_bets, settled, day, now=None):
             continue
         for p in g["players"]:
             if p.get("best"):
-                cands.append((p["best"]["edge_pts"], g, p))
+                cands.append(((p["best"].get("market_pct") or 0, p["best"].get("worth_pct") or 0), g, p))
     out = []
-    for _edge, g, p in sorted(cands, key=lambda c: -c[0]):
+    for _rank, g, p in sorted(cands, key=lambda c: c[0], reverse=True):
         if len(out) >= room or str(g["event_id"]) in games or str(p["athlete_id"]) in people:
             continue
         games.add(str(g["event_id"]))
@@ -488,6 +511,7 @@ def pick(boards, open_bets, settled, day, now=None):
                     "team": p["team"], "opp": p["opp"], "pos": p["pos"], "opp_rank": p["opp_rank"],
                     "price": r["price"], "novig_pct": r["market_pct"], "hit_pct": r["hit_pct"],
                     "games": r["games"], "p_used": r["p_used"], "edge_pts": r["edge_pts"],
+                    "worth_pct": r.get("worth_pct"),
                     "price_source": f"DraftKings via ESPN at {now.strftime(STAMP)} UTC",
                     "why": f"{p['opp']} rank {p['opp_rank']} against {p['pos']}s; {r['why']}"})
     return out, None
@@ -729,7 +753,7 @@ def board_json(now=None):
         clv, close_price = clv_of(x, closes, clv_mod)
         return dict({k: x.get(k) for k in ("id", "selection", "match", "starts_utc", "price", "stake", "line",
                                             "athlete", "team", "opp", "pos", "opp_rank", "hit_pct", "games",
-                                            "p_used", "novig_pct", "edge_pts", "why", "utc", "result",
+                                            "p_used", "novig_pct", "edge_pts", "worth_pct", "why", "utc", "result",
                                             "profit", "detail", "settled_utc")}, clv_pct=clv, close_price=close_price)
     graded = [row(x) for x in settled]
     # The closing-line value counts the bets since STOP_FROM only, as the
@@ -759,7 +783,7 @@ def board_json(now=None):
                     "since_profit": round(sum(float(x.get("profit") or 0) for x in counted(settled)), 2)},
         "breakdown": breakdown(settled, closes, clv_mod),
         "rules": {"cap": DAILY_CAP, "stake": b.flat_stake(), "stop_usd": STOP_USD, "shrink": SHRINK,
-                  "gap_min_pts": GAP_MIN_PTS, "max_favourite": MAX_FAVOURITE,
+                  "worth_min_pct": WORTH_MIN_PCT, "worth_max_pct": WORTH_MAX_PCT, "max_favourite": MAX_FAVOURITE,
                   "max_longshot": MAX_LONGSHOT, "bottom": BOTTOM, "season_from": season_start(day)},
     }
 

@@ -176,10 +176,25 @@ class TheRuleAndItsGuards(PropsCase):
 
     def test_any_number_of_games_and_too_small_an_edge(self):
         one = [("2026-10-25", "BAD", 34, 30)]
-        self.assertTrue(self.p.judge(20.0, 150, one, {"BAD"})["clears"], "one game is enough (2026-11-03)")
+        self.assertTrue(self.p.judge(20.0, -250, one, {"BAD"})["clears"], "one game is enough (2026-11-03)")
         self.assertIn("no game against these defences", self.p.judge(20.0, 150, [], {"BAD"})["why"])
         even = [("2026-01-01", "BAD", 34, 30)] * 12 + [("2026-01-02", "BAD", 34, 5)] * 8     # 60% vs 60%
-        self.assertIn("the bar is +2", self.p.judge(20.0, -150, even, {"BAD"})["why"])
+        self.assertIn("under the +1.5% floor", self.p.judge(20.0, -150, even, {"BAD"})["why"])
+
+    def test_the_worth_band(self):
+        # Owner, 2026-12-03: bet only a price worth +1.5% to +19% at the shrunk
+        # chance. -300 is 75%; 18 of 20 makes it 81%: 1.333 x 81% - 1 = +8.0%.
+        games = [("2026-01-01", "BAD", 34, 25)] * 18 + [("2026-01-02", "BAD", 34, 10)] * 2
+        r = self.p.judge(20.0, -300, games, {"BAD"})
+        self.assertEqual((r["worth_pct"], r["clears"]), (8.0, True))
+        # Jaylon Tyson's 15+ at +334 from 2 of 3: counted 40.5% - worth +75.9%, refused.
+        tyson = [("2026-11-01", "BAD", 30, 18), ("2026-11-05", "BAD", 30, 16), ("2026-11-09", "BAD", 30, 9)]
+        r = self.p.judge(15.0, 334, tyson, {"BAD"})
+        self.assertFalse(r["clears"])
+        self.assertGreater(r["worth_pct"], 19)
+        self.assertIn("too good to be true", r["why"])
+        # The edges of the band are in it.
+        self.assertEqual((self.p.WORTH_MIN_PCT, self.p.WORTH_MAX_PCT), (1.5, 19.0))
 
     def test_a_game_he_did_not_play_is_not_a_miss(self):
         games = [("2026-01-01", "BAD", 34, 25)] * 10 + [("2026-01-02", "BAD", 0, 0)] * 5
@@ -201,12 +216,13 @@ class TheBookItKeeps(PropsCase):
             out.append({"event_id": f"e{i}", "match": f"G{i}", "starts_utc": "2026-10-26T23:30Z",
                         "status": "STATUS_SCHEDULED",
                         "players": [{"athlete_id": f"a{i}", "name": f"P{i}", "team": "AAA", "opp": "BAD", "pos": "F",
-                                     "opp_rank": 1, "best": {"line": 20.0, "price": -150, "market_pct": 60.0,
+                                     "opp_rank": 1, "best": {"line": 20.0, "price": -150, "market_pct": 60.0 - i,
                                                              "hit_pct": 80.0, "games": 15, "p_used": 68.0,
-                                                             "edge_pts": 8.0 - i, "clears": True, "why": "w"}}]})
+                                                             "edge_pts": 8.0, "worth_pct": 3.0 + i, "clears": True,
+                                                             "why": "w"}}]})
         return out
 
-    def test_two_a_day_best_edge_first(self):
+    def test_two_a_day_most_likely_first(self):
         bets, why = self.p.pick(self.boards(3), [], [], "2026-10-26", self.NOW)
         self.assertEqual([b["athlete"] for b in bets], ["P0", "P1"])
         self.assertEqual({b["book"] for b in bets}, {"props"})
@@ -226,23 +242,23 @@ class TheBookItKeeps(PropsCase):
         self.assertEqual(self.p.pick(soon, [], [], "2026-10-26", self.NOW)[0], [])
 
     def test_the_props_stop(self):
-        settled = [{"profit": -100.0, "utc": "2026-11-04 17:00:00"}] * 10
+        settled = [{"profit": -100.0, "utc": "2026-12-05 17:00:00"}] * 10
         bets, why = self.p.pick(self.boards(1), [], settled, "2026-10-26", self.NOW)
         self.assertEqual(bets, [])
         self.assertIn("props stop", why)
         self.assertIn("Ace's own betting is not affected", why)
 
     def test_the_stop_counts_from_the_rule_change(self):
-        # Owner, 2026-11-03 ("A"): the old rule lost its $1,000 - 0 for 10 -
-        # and the new one (this season's games only) starts its own count.
-        old = [{"profit": -100.0, "utc": f"2026-10-{20 + i} 17:00:00"} for i in range(10)]
+        # Owner, 2026-11-03 ("A"): a rule change starts its own count - again
+        # on 2026-12-04, the worth band.
+        old = [{"profit": -100.0, "utc": f"2026-11-{10 + i} 17:00:00"} for i in range(10)]
         self.assertIsNone(self.p.stop_reason(old), "the old rule's losses do not pause the new one")
-        late_night = [{"profit": -100.0, "utc": "2026-11-03 03:30:00"}]          # 23:30 ET on Nov 2
-        self.assertEqual(self.p.counted(late_night), [], "placed on Nov 2 Eastern")
-        new = [{"profit": -100.0, "utc": "2026-11-03 16:00:00"}] * 9
+        late_night = [{"profit": -100.0, "utc": "2026-12-04 03:30:00"}]          # 22:30 ET on Dec 3
+        self.assertEqual(self.p.counted(late_night), [], "placed on Dec 3 Eastern")
+        new = [{"profit": -100.0, "utc": "2026-12-04 16:00:00"}] * 9
         self.assertIsNone(self.p.stop_reason(old + new), "$900 since")
-        self.assertIn("lost $1,000.00 settled since 2026-11-03",
-                      self.p.stop_reason(old + new + [{"profit": -100.0, "utc": "2026-11-05 16:00:00"}]))
+        self.assertIn("lost $1,000.00 settled since 2026-12-04",
+                      self.p.stop_reason(old + new + [{"profit": -100.0, "utc": "2026-12-05 16:00:00"}]))
 
     def test_graded_by_his_points_and_voided_if_he_sat(self):
         bet = self.bet()
@@ -269,15 +285,20 @@ class TheBookItKeeps(PropsCase):
         doc = self.p.scan("late", get, store, self.NOW)
         player = next(p for p in doc["games"][0]["players"] if p["athlete_id"] == "6583")
         self.assertEqual((player["opp"], player["opp_rank"]), ("BAD", 1))
-        # 24 points in 18 of 20: 20+ and 22+ were both cleared 90% of the time,
-        # and 22+ at -118 (54.1%) is the bigger edge than 20+ at -179 (64.2%).
+        # 24 points in 18 of 20 clears 18+, 20+ and 22+ 90% of the time. Under
+        # the worth band (2026-12-03) 22+ at -118 is worth +26.6% - too good
+        # to be true - and of the rungs inside the band the shortest price is
+        # 18+ at -287 (+8.5%).
         best = player["best"]
-        self.assertEqual((best["line"], best["price"]), (22.0, -118), "the real rung, the real price")
-        self.assertEqual((best["hit_pct"], best["p_used"], best["edge_pts"]), (90.0, 68.5, 14.4))
+        self.assertEqual((best["line"], best["price"]), (18.0, -287), "the real rung, the real price")
+        self.assertEqual((best["hit_pct"], best["worth_pct"]), (90.0, 8.5))
+        tt = next(r for r in player["rungs"] if r["line"] == 22.0)
+        self.assertEqual((tt["worth_pct"], tt["clears"]), (26.6, False))
         twenty = next(r for r in player["rungs"] if r["line"] == 20.0)
-        self.assertEqual((twenty["market_pct"], twenty["edge_pts"]), (64.16, 10.3))
+        self.assertTrue(twenty["clears"], "in the band too, but a longer price than 18+")
         bets, _ = self.p.pick(doc["games"], [], [], doc["day"], self.NOW)
-        self.assertEqual([b["selection"] for b in bets], ["Player One 22+ pts"])
+        self.assertEqual([b["selection"] for b in bets], ["Player One 18+ pts"])
+        self.assertEqual(bets[0]["worth_pct"], 8.5)
         self.assertTrue(json.loads((self.root / "agents/ace/data/props-board.json").read_text())["games"])
 
 
@@ -412,7 +433,7 @@ class WhatIsWinning(PropsCase):
     opponent's rank and the close - each group's profit with a luck range,
     and a group called real only when the range does not reach zero."""
 
-    def settle_many(self, specs, placed=datetime(2026, 11, 10, 16, tzinfo=timezone.utc), first=0):
+    def settle_many(self, specs, placed=datetime(2026, 12, 10, 16, tzinfo=timezone.utc), first=0):
         for i, (price, won, games) in enumerate(specs, start=first):
             e = self.b.place({"book": "props", "sport": "nba", "event_id": str(i), "match": "A @ B",
                               "selection": f"P{i} 20+ pts", "price": price, "starts_utc": "2026-11-10T23:00Z",
@@ -439,7 +460,7 @@ class WhatIsWinning(PropsCase):
             self.assertEqual(sum(r["bets"] for r in g["rows"]), bd["all"]["bets"], g["title"])
 
     def test_only_bets_since_the_rule_change(self):
-        self.settle_many([(100, False, 30)] * 4, placed=datetime(2026, 10, 30, 16, tzinfo=timezone.utc))
+        self.settle_many([(100, False, 30)] * 4, placed=datetime(2026, 11, 20, 16, tzinfo=timezone.utc))
         self.settle_many([(100, True, 2)] * 2, first=10)
         bd = self.p.board_json()["breakdown"]
         self.assertEqual((bd["all"]["bets"], bd["all"]["won"], bd["since"]), (2, 2, self.p.STOP_FROM))

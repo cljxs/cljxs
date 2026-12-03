@@ -134,8 +134,9 @@ function draw() {
   ].map(([l, v]) => `<div><div class="l">${l}</div>${v}</div>`).join('');
   $('rule').innerHTML = `The opponent must be bottom ${r.bottom} at defending the player's position (G, F or C, this
     season's games). His hit rate against those defences this season - however many games that is - is pulled
-    ${Math.round((r.shrink || 0) * 100)}% toward the price and must beat it by ${r.gap_min_pts} pts; prices ${r.max_favourite} to
-    +${r.max_longshot} only. At most ${r.cap} bets a day, ${money(r.stake)} each, from Ace's bankroll - kept out of his
+    ${Math.round((r.shrink || 0) * 100)}% toward the price, and at that chance the price must be worth
+    +${r.worth_min_pct}% to +${r.worth_max_pct}% (more is too good to be true - the market likely knows something); of the lines
+    inside that band it bets the shortest price. Prices ${r.max_favourite} to +${r.max_longshot} only. At most ${r.cap} bets a day, ${money(r.stake)} each, from Ace's bankroll - kept out of his
     own record, his 4-bet cap and his stops. Props pause after ${money(-r.stop_usd)} settled on bets placed since ${esc(s.stop_from || '')}.`;
   $('stop').innerHTML = s.stopped ? `<div class="stop">PAUSED: ${esc(s.stopped)}</div>` : '';
   const games = ((D.board || {}).games || []);
@@ -146,7 +147,7 @@ function draw() {
 }
 
 function rung(r) {
-  return `${r.line}+ at ${price(r.price)} · hit ${pc(r.hit_pct)} of ${r.games} · counted ${pc(r.p_used)} vs ${pc(r.market_pct)} · edge ${pp(r.edge_pts)}`;
+  return `${r.line}+ at ${price(r.price)} · hit ${pc(r.hit_pct)} of ${r.games} · counted ${pc(r.p_used)} vs ${pc(r.market_pct)}${has(r.worth_pct) ? ` · worth ${pp(r.worth_pct)}%` : ` · edge ${pp(r.edge_pts)}`}`;
 }
 
 function board(games) {
