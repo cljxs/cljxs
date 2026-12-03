@@ -10,6 +10,15 @@ separate book on Ace's bankroll.
     ace-props.py board --json     what the page draws
     ace-props.py show             the book in words
 
+SINCE 2026-12-03 (owner, option C, after `replay-model`): each line's chance
+is the minutes model's - his points a minute this season (recent games
+weigh more) x his last 5 games' minutes x the opponent's points a minute
+allowed to his position against the league - not his hit rate against the
+bottom-10 defences, which on this season's 322 games forecast worse by
+more than luck (Brier 0.260 against 0.202 on the lines it could bet). The
+pull toward the price, the worth band, the shortest price in it and the
+caps are unchanged. What follows is how it began.
+
 THE IDEA (owner, 2026-10-26, from @linemakersports on TikTok, "Easiest Way
 to Predict an NBA Players Points"): pick a player whose opponent is bottom
 10 in the league at defending his position; his "true chance" of clearing
@@ -382,44 +391,14 @@ def players(store):
     return out
 
 
-def judge(rung_line, price, games, against):
-    """One rung for one player: the hit rate against `against` (the bottom
-    teams at his position), the shrunk chance, the edge, and why not."""
-    played = [g for g in games if g[1] in against and g[2] > 0]
-    n = len(played)
-    q = implied(price)
-    hit = round(sum(1 for g in played if g[3] >= rung_line) / n * 100, 1) if n else None
-    out = {"line": rung_line, "price": price, "market_pct": q, "games": n, "hit_pct": hit,
-           "p_used": None, "edge_pts": None, "worth_pct": None, "clears": False, "why": ""}
-    if q is None:
-        out["why"] = "no price"
-    elif n == 0:
-        out["why"] = "no game against these defences this season"
-    else:
-        p_used = round(q + (1 - SHRINK) * (hit - q), 1)
-        worth = round((decimal_of(price) * p_used / 100 - 1) * 100, 1)
-        out.update(p_used=p_used, edge_pts=round(p_used - q, 1), worth_pct=worth)
-        said = f"cleared it {hit:g}% of {n}; counted as {p_used:g}% against the price's {q:g}%"
-        if price < 0 and price < MAX_FAVOURITE:
-            out["why"] = f"{price} is shorter than {MAX_FAVOURITE}"
-        elif price > 0 and price > MAX_LONGSHOT:
-            out["why"] = f"+{price} is longer than +{MAX_LONGSHOT}"
-        elif worth < WORTH_MIN_PCT:
-            out["why"] = f"{said} - worth {worth:+.1f}%, under the +{WORTH_MIN_PCT:g}% floor"
-        elif worth > WORTH_MAX_PCT:
-            out["why"] = (f"{said} - worth {worth:+.1f}%, over +{WORTH_MAX_PCT:g}%: too good to be true, "
-                          f"the market likely knows something")
-        else:
-            out["clears"] = True
-            out["why"] = f"{said}: worth {worth:+.1f}%"
-    return out
-
-
-def game_board(event, ladder, store_players, dfn, since=None):
-    """Every player on a game's ladder, judged on his games since `since`
-    (this season's first day; every stored game when None)."""
+def game_board(event, ladder, store_players, dfn, state):
+    """Every player on a game's ladder, each rung judged by the minutes model
+    on his games this season (`state`, model_state_before the day). `dfn` is
+    the bottom-10 table, kept for the page; the defence now enters as a
+    scale (defence_factor), not a cut-off (owner, 2026-12-03, option C)."""
     comp = event["competitions"][0]
     teams = {t["homeAway"]: t["team"]["abbreviation"] for t in comp["competitors"]}
+    lg = league_ppm(state)
     rows = []
     for aid, rungs in ladder.items():
         p = store_players.get(aid)
@@ -435,20 +414,21 @@ def game_board(event, ladder, store_players, dfn, since=None):
             rows.append({"athlete_id": aid, "name": p["name"], "why": "no position on his box scores"})
             continue
         d = dfn.get(pos) or {}
+        allowed = state["allowed"].get((opp, pos), (0, 0, 0))
+        games = [(m, pts) for _o, m, pts in state["hist"].get(aid, [])]
         row = {"athlete_id": aid, "name": p["name"], "team": p["team"], "opp": opp, "pos": pos,
                "opp_rank": (d.get("rank") or {}).get(opp), "opp_allowed": (d.get("allowed") or {}).get(opp),
-               "rungs": [], "best": None, "why": ""}
-        if opp not in (d.get("bottom") or []):
-            row["why"] = f"{opp} is not bottom {BOTTOM} against {pos}s (rank {row['opp_rank']} of {len(d.get('rank') or {})})"
-        else:
-            mine = [g for g in p["games"] if not since or g[0] >= since]
-            row["rungs"] = [judge(line, price, mine, set(d["bottom"])) for line, price in rungs]
-            ok = [r for r in row["rungs"] if r["clears"]]
-            # The shortest price inside the band (owner, 2026-12-03); a tie, the one worth more.
-            row["best"] = max(ok, key=lambda r: (r["market_pct"] or 0, r["worth_pct"] or 0)) if ok else None
-            row["why"] = row["best"]["why"] if row["best"] else "no rung clears the bar"
+               "def_factor": round(defence_factor(allowed, lg.get(pos)), 3),
+               "rungs": [judge_model(line, price, games, allowed, lg.get(pos)) for line, price in rungs],
+               "best": None, "why": ""}
+        ok = [r for r in row["rungs"] if r["clears"]]
+        # The shortest price inside the band (owner, 2026-12-03); a tie, the one worth more.
+        row["best"] = max(ok, key=lambda r: (r["market_pct"] or 0, r["worth_pct"] or 0)) if ok else None
+        row["mu"] = next((r["mu"] for r in row["rungs"] if r["mu"] is not None), None)
+        row["why"] = row["best"]["why"] if row["best"] else (
+            row["rungs"][0]["why"] if row["rungs"] and row["rungs"][0]["mu"] is None else "no rung inside the worth band")
         rows.append(row)
-    rows.sort(key=lambda r: (r.get("best") is None, -((r.get("best") or {}).get("edge_pts") or 0), str(r.get("name"))))
+    rows.sort(key=lambda r: (r.get("best") is None, -((r.get("best") or {}).get("market_pct") or 0), str(r.get("name"))))
     return {"event_id": event["id"], "match": event.get("shortName"), "starts_utc": event.get("date"),
             "status": comp["status"]["type"]["name"], "players": rows}
 
@@ -510,11 +490,12 @@ def pick(boards, open_bets, settled, day, now=None):
                     "starts_utc": g["starts_utc"], "selection": f"{p['name']} {r['line']:g}+ pts",
                     "side": "over", "athlete_id": p["athlete_id"], "athlete": p["name"], "line": r["line"],
                     "team": p["team"], "opp": p["opp"], "pos": p["pos"], "opp_rank": p["opp_rank"],
-                    "price": r["price"], "novig_pct": r["market_pct"], "hit_pct": r["hit_pct"],
+                    "price": r["price"], "novig_pct": r["market_pct"], "model_pct": r.get("model_pct"),
+                    "mu": r.get("mu"), "def_factor": p.get("def_factor"),
                     "games": r["games"], "p_used": r["p_used"], "edge_pts": r["edge_pts"],
                     "worth_pct": r.get("worth_pct"),
                     "price_source": f"DraftKings via ESPN at {now.strftime(STAMP)} UTC",
-                    "why": f"{p['opp']} rank {p['opp_rank']} against {p['pos']}s; {r['why']}"})
+                    "why": f"{p['opp']} defence x{p.get('def_factor') or 1:.2f} against {p['pos']}s; {r['why']}"})
     return out, None
 
 
@@ -607,6 +588,7 @@ def scan(part=None, get=None, store=None, now=None):
     day = et_time.day(et_time.to_eastern(now))
     store = store if store is not None else _read(STORE, {"games": {}})
     dfn, who = defense(store, before=day), players(store)
+    state = model_state_before(store, day)
     boards = []
     for e in board_events(day.replace("-", ""), get):
         if ((e.get("season") or {}).get("type")) not in SEASON_TYPES:
@@ -614,7 +596,7 @@ def scan(part=None, get=None, store=None, now=None):
         if part and not in_part(e.get("date"), part):
             continue
         ladder, note = fetch_ladder(e["id"], get)
-        g = game_board(e, ladder, who, dfn, since=season_start(day))
+        g = game_board(e, ladder, who, dfn, state)
         g["note"] = note
         boards.append(g)
         time.sleep(GAP)
@@ -816,6 +798,84 @@ def chance_over(mu, sd, line):
     return 0.5 * math.erfc(z / math.sqrt(2))
 
 
+def model_state():
+    """What the model knows: each player's (opponent, minutes, points) this
+    season, what each defence gave up to each position (points, minutes,
+    games), the league's points and minutes by position, and each defence's
+    points allowed a game to a position (for the bottom-10 lists)."""
+    return {"hist": {}, "allowed": {}, "league": {}, "per_game": {}}
+
+
+def model_add_game(state, rows):
+    """Fold one finished game's box score into the state - the one place the
+    live bot and the replay both learn from a game."""
+    hist, allowed, league, per_game = state["hist"], state["allowed"], state["league"], state["per_game"]
+    seen = {}
+    for team, opp, aid, name, pos, minutes, pts in rows:
+        if minutes <= 0 or pos not in POSITIONS:
+            continue
+        hist.setdefault(aid, []).append((opp, minutes, pts))
+        a = allowed.get((opp, pos), (0, 0, 0))
+        allowed[(opp, pos)] = (a[0] + pts, a[1] + minutes, a[2])
+        l = league.get(pos, (0, 0))
+        league[pos] = (l[0] + pts, l[1] + minutes)
+        seen[(opp, pos)] = seen.get((opp, pos), 0) + pts
+    for k, v in seen.items():
+        per_game.setdefault(k, []).append(v)
+        a = allowed[k]
+        allowed[k] = (a[0], a[1], a[2] + 1)
+
+
+def league_ppm(state):
+    return {pos: (v[0] / v[1] if v[1] else None) for pos, v in state["league"].items()}
+
+
+def model_state_before(store, day):
+    """The state from this season's games played before `day` (Eastern)."""
+    state = model_state()
+    since = season_start(day)
+    for g in sorted(store.get("games", {}).values(), key=lambda g: g["date"]):
+        if since <= g["date"] < day:
+            model_add_game(state, g["rows"])
+    return state
+
+
+def judge_model(line, price, games, allowed, league):
+    """One rung by the minutes model (2026-12-03, the owner's option C): its
+    chance, pulled SHRINK of the way to the price as the hit rate was, and
+    the price's worth at that chance inside the WORTH band."""
+    q = implied(price)
+    fc = model_forecast(games, allowed, league)
+    out = {"line": line, "price": price, "market_pct": q, "games": len(games), "model_pct": None, "mu": None,
+           "p_used": None, "edge_pts": None, "worth_pct": None, "clears": False, "why": ""}
+    if q is None:
+        out["why"] = "no price"
+        return out
+    if not fc:
+        out["why"] = f"{len(games)} game(s) this season - the model needs {MODEL_MIN_GAMES}"
+        return out
+    mu, sd = fc
+    pm = round(chance_over(mu, sd, line) * 100, 1)
+    p_used = round(q + (1 - SHRINK) * (pm - q), 1)
+    worth = round((decimal_of(price) * p_used / 100 - 1) * 100, 1)
+    out.update(model_pct=pm, mu=round(mu, 1), p_used=p_used, edge_pts=round(p_used - q, 1), worth_pct=worth)
+    said = (f"expects {mu:.1f} pts from {len(games)} games; {line:g}+ {pm:g}%, counted {p_used:g}% "
+            f"against the price's {q:g}%")
+    if price < 0 and price < MAX_FAVOURITE:
+        out["why"] = f"{price} is shorter than {MAX_FAVOURITE}"
+    elif price > 0 and price > MAX_LONGSHOT:
+        out["why"] = f"+{price} is longer than +{MAX_LONGSHOT}"
+    elif worth < WORTH_MIN_PCT:
+        out["why"] = f"{said} - worth {worth:+.1f}%, under the +{WORTH_MIN_PCT:g}% floor"
+    elif worth > WORTH_MAX_PCT:
+        out["why"] = (f"{said} - worth {worth:+.1f}%, over +{WORTH_MAX_PCT:g}%: too good to be true, "
+                      f"the market likely knows something")
+    else:
+        out["clears"] = True
+        out["why"] = f"{said}: worth {worth:+.1f}%"
+    return out
+
+
 def replay_model(store, draws=REPLAY_DRAWS, seed=LUCK_SEED, collect=None):
     """Every player-game this season, scored three ways on the lines near his
     average, each from what was known before that day:
@@ -830,13 +890,14 @@ def replay_model(store, draws=REPLAY_DRAWS, seed=LUCK_SEED, collect=None):
         return None
     since = season_start(games[-1][1]["date"])
     games = [(eid, g) for eid, g in games if g["date"] >= since]
-    hist, allowed, per_game, league = {}, {}, {}, {}
+    state = model_state()
+    hist, allowed, per_game = state["hist"], state["allowed"], state["per_game"]
     recs = []
     by_day = {}
     for eid, g in games:
         by_day.setdefault(g["date"], []).append((eid, g))
     for day in sorted(by_day):
-        lg = {pos: (v[0] / v[1] if v[1] else None) for pos, v in league.items()}
+        lg = league_ppm(state)
         bottom = {}
         for pos in POSITIONS:
             avg = {t: sum(x) / len(x) for (t, p), x in per_game.items() if p == pos and x}
@@ -863,22 +924,7 @@ def replay_model(store, draws=REPLAY_DRAWS, seed=LUCK_SEED, collect=None):
                                  "new": chance_over(fc[0], fc[1], line), "current": cur,
                                  "simple": simple, "hit": hit, "n_current": len(vs_bottom)})
         for eid, g in by_day[day]:
-            for team, opp, aid, name, pos, minutes, pts in g["rows"]:
-                if minutes <= 0 or pos not in POSITIONS:
-                    continue
-                hist.setdefault(aid, []).append((opp, minutes, pts))
-                a = allowed.get((opp, pos), (0, 0, 0))
-                allowed[(opp, pos)] = (a[0] + pts, a[1] + minutes, a[2])
-                l = league.get(pos, (0, 0))
-                league[pos] = (l[0] + pts, l[1] + minutes)
-            seen = {}
-            for team, opp, aid, name, pos, minutes, pts in g["rows"]:
-                if minutes > 0 and pos in POSITIONS:
-                    seen[(opp, pos)] = seen.get((opp, pos), 0) + pts
-            for k, v in seen.items():
-                per_game.setdefault(k, []).append(v)
-                a = allowed[k]
-                allowed[k] = (a[0], a[1], a[2] + 1)
+            model_add_game(state, g["rows"])
     if collect is not None:
         collect.extend(recs)
     return replay_summary(recs, since, len(games), draws, seed)
@@ -956,7 +1002,7 @@ def board_json(now=None):
     def row(x):
         clv, close_price = clv_of(x, closes, clv_mod)
         return dict({k: x.get(k) for k in ("id", "selection", "match", "starts_utc", "price", "stake", "line",
-                                            "athlete", "team", "opp", "pos", "opp_rank", "hit_pct", "games",
+                                            "athlete", "team", "opp", "pos", "opp_rank", "hit_pct", "model_pct", "mu", "games",
                                             "p_used", "novig_pct", "edge_pts", "worth_pct", "why", "utc", "result",
                                             "profit", "detail", "settled_utc")}, clv_pct=clv, close_price=close_price)
     graded = [row(x) for x in settled]

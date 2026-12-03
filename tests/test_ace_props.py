@@ -145,9 +145,9 @@ class TheRuleAndItsGuards(PropsCase):
         self.assertEqual((self.p.season_start("2026-11-03"), self.p.season_start("2027-03-01"),
                           self.p.season_start("2026-06-10")), ("2026-08-01", "2026-08-01", "2025-08-01"))
 
-    def test_his_hit_rate_counts_this_season_only(self):
+    def test_the_model_counts_this_season_only(self):
         # Last season's games were most of every hit rate - a player whose role
-        # shrank still showed his old numbers.
+        # shrank still showed his old numbers. The model reads this season only.
         last = [(f"2026-01-{1 + i:02d}", [["AAA", "BAD", "6583", "Player One", "F", 34, 25]]) for i in range(20)]
         now = [(f"2026-10-2{3 + i}", [["AAA", "BAD", "6583", "Player One", "F", 30, 12]]) for i in range(3)]
         store = self.store(last + now)                              # twenty 25s last season, three 12s now
@@ -155,50 +155,53 @@ class TheRuleAndItsGuards(PropsCase):
             {"competitors": [{"homeAway": "away", "team": {"abbreviation": "AAA"}},
                              {"homeAway": "home", "team": {"abbreviation": "BAD"}}],
              "status": {"type": {"name": "STATUS_SCHEDULED"}}}]}
-        dfn = self.p.defense(store, before="2026-11-03")
-        dfn["F"]["bottom"] = ["BAD"]
-        row = self.p.game_board(event, {"6583": [(20.0, 150)]}, self.p.players(store), dfn,
-                                since=self.p.season_start("2026-11-03"))["players"][0]
-        self.assertEqual((row["rungs"][0]["games"], row["rungs"][0]["hit_pct"]), (3, 0.0),
-                         "this season's three games, not last season's twenty 25-point nights")
+        state = self.p.model_state_before(store, "2026-11-03")
+        row = self.p.game_board(event, {"6583": [(20.0, 150)]}, self.p.players(store),
+                                self.p.defense(store, before="2026-11-03"), state)["players"][0]
+        r = row["rungs"][0]
+        self.assertEqual(r["games"], 3)
+        self.assertLess(r["mu"], 14, "three 12-point nights, not last season's twenty 25s")
+        self.assertLess(r["model_pct"], 20)
 
-    def test_the_hit_rate_is_shrunk_toward_the_price(self):
-        games = [("2026-01-01", "BAD", 34, 25)] * 18 + [("2026-01-02", "BAD", 34, 10)] * 2     # 90% of 20
-        r = self.p.judge(20.0, -300, games, {"BAD"})                                         # 75%
-        self.assertEqual((r["hit_pct"], r["market_pct"], r["p_used"], r["edge_pts"], r["clears"]),
-                         (90.0, 75.0, 81.0, 6.0, True))
+    # The rule, since 2026-12-03 (option C): the minutes model's chance,
+    # pulled 60% toward the price, the worth band, the caps.
+
+    def judged(self, line, price, pts=25, n=20, minutes=34):
+        games = [(minutes, pts)] * n
+        return self.p.judge_model(line, price, games, (0, 0, 0), None)
+
+    def test_the_models_chance_is_pulled_toward_the_price(self):
+        r = self.judged(20.0, -250)
+        q = self.p.implied(-250)
+        self.assertEqual(r["p_used"], round(q + 0.4 * (r["model_pct"] - q), 1))
+        self.assertEqual(r["worth_pct"], round((self.p.decimal_of(-250) * r["p_used"] / 100 - 1) * 100, 1))
 
     def test_the_videos_own_example_is_refused_at_minus_600(self):
-        games = [("2026-01-01", "BAD", 34, 20)] * 18 + [("2026-01-02", "BAD", 34, 5)] * 2
-        r = self.p.judge(15.0, -600, games, {"BAD"})
+        r = self.judged(15.0, -600)
         self.assertFalse(r["clears"])
         self.assertIn("shorter than -400", r["why"])
 
-    def test_any_number_of_games_and_too_small_an_edge(self):
-        one = [("2026-10-25", "BAD", 34, 30)]
-        self.assertTrue(self.p.judge(20.0, -250, one, {"BAD"})["clears"], "one game is enough (2026-11-03)")
-        self.assertIn("no game against these defences", self.p.judge(20.0, 150, [], {"BAD"})["why"])
-        even = [("2026-01-01", "BAD", 34, 30)] * 12 + [("2026-01-02", "BAD", 34, 5)] * 8     # 60% vs 60%
-        self.assertIn("under the +1.5% floor", self.p.judge(20.0, -150, even, {"BAD"})["why"])
-
     def test_the_worth_band(self):
-        # Owner, 2026-12-03: bet only a price worth +1.5% to +19% at the shrunk
-        # chance. -300 is 75%; 18 of 20 makes it 81%: 1.333 x 81% - 1 = +8.0%.
-        games = [("2026-01-01", "BAD", 34, 25)] * 18 + [("2026-01-02", "BAD", 34, 10)] * 2
-        r = self.p.judge(20.0, -300, games, {"BAD"})
-        self.assertEqual((r["worth_pct"], r["clears"]), (8.0, True))
-        # Jaylon Tyson's 15+ at +334 from 2 of 3: counted 40.5% - worth +75.9%, refused.
-        tyson = [("2026-11-01", "BAD", 30, 18), ("2026-11-05", "BAD", 30, 16), ("2026-11-09", "BAD", 30, 9)]
-        r = self.p.judge(15.0, 334, tyson, {"BAD"})
-        self.assertFalse(r["clears"])
-        self.assertGreater(r["worth_pct"], 19)
-        self.assertIn("too good to be true", r["why"])
-        # The edges of the band are in it.
+        # Owner, 2026-12-03: bet only a price worth +1.5% to +19%. 25 a night
+        # in 34 minutes, twenty games: the model gives 20+ a 76% chance.
+        inside = self.judged(20.0, -250)                 # 71.4% price: counted 73.3%, worth +2.6%
+        self.assertEqual((inside["model_pct"], inside["worth_pct"], inside["clears"]), (76.0, 2.6, True))
+        floor = self.judged(20.0, -300)                  # 75% price: worth +0.5%
+        self.assertIn("under the +1.5% floor", floor["why"])
+        crazy = self.judged(20.0, 300)                   # 25% price for a 76% chance: worth +81.6%
+        self.assertIn("too good to be true", crazy["why"])
         self.assertEqual((self.p.WORTH_MIN_PCT, self.p.WORTH_MAX_PCT), (1.5, 19.0))
 
-    def test_a_game_he_did_not_play_is_not_a_miss(self):
-        games = [("2026-01-01", "BAD", 34, 25)] * 10 + [("2026-01-02", "BAD", 0, 0)] * 5
-        self.assertEqual(self.p.judge(20.0, -150, games, {"BAD"})["games"], 10)
+    def test_three_games_at_least(self):
+        r = self.p.judge_model(20.0, 150, [(34, 30)] * 2, (0, 0, 0), None)
+        self.assertFalse(r["clears"])
+        self.assertIn("needs 3", r["why"])
+
+    def test_a_game_he_did_not_play_is_not_a_game(self):
+        state = self.p.model_state()
+        self.p.model_add_game(state, [["AAA", "BAD", "a", "A", "F", 30, 20], ["AAA", "BAD", "b", "B", "F", 0, 0]])
+        self.assertEqual(list(state["hist"]), ["a"])
+        self.assertEqual(state["league"]["F"], (20, 30))
 
 
 class TheBookItKeeps(PropsCase):
@@ -285,20 +288,22 @@ class TheBookItKeeps(PropsCase):
         doc = self.p.scan("late", get, store, self.NOW)
         player = next(p for p in doc["games"][0]["players"] if p["athlete_id"] == "6583")
         self.assertEqual((player["opp"], player["opp_rank"]), ("BAD", 1))
-        # 24 points in 18 of 20 clears 18+, 20+ and 22+ 90% of the time. Under
-        # the worth band (2026-12-03) 22+ at -118 is worth +26.6% - too good
-        # to be true - and of the rungs inside the band the shortest price is
-        # 18+ at -287 (+8.5%).
+        # Option C (2026-12-03): the minutes model. 24 a night (twice 15-16)
+        # against the defence that gives forwards the most (x1.18): it expects
+        # 26.6. 15+ at -610 is past the -400 cap; 25+ at +156 is worth +21.6%,
+        # too good to be true; of 18+, 20+ and 22+ inside the band the
+        # shortest price is 18+ at -287, worth +6.7%.
+        self.assertEqual((player["mu"], player["def_factor"]), (26.6, 1.181))
         best = player["best"]
         self.assertEqual((best["line"], best["price"]), (18.0, -287), "the real rung, the real price")
-        self.assertEqual((best["hit_pct"], best["worth_pct"]), (90.0, 8.5))
-        tt = next(r for r in player["rungs"] if r["line"] == 22.0)
-        self.assertEqual((tt["worth_pct"], tt["clears"]), (26.6, False))
-        twenty = next(r for r in player["rungs"] if r["line"] == 20.0)
-        self.assertTrue(twenty["clears"], "in the band too, but a longer price than 18+")
+        self.assertEqual((best["model_pct"], best["worth_pct"]), (86.6, 6.7))
+        rung = {r["line"]: r for r in player["rungs"]}
+        self.assertIn("shorter than -400", rung[15.0]["why"])
+        self.assertEqual((rung[25.0]["worth_pct"], rung[25.0]["clears"]), (21.6, False))
+        self.assertTrue(rung[20.0]["clears"] and rung[22.0]["clears"], "in the band too, at longer prices")
         bets, _ = self.p.pick(doc["games"], [], [], doc["day"], self.NOW)
         self.assertEqual([b["selection"] for b in bets], ["Player One 18+ pts"])
-        self.assertEqual(bets[0]["worth_pct"], 8.5)
+        self.assertEqual((bets[0]["worth_pct"], bets[0]["mu"]), (6.7, 26.6))
         self.assertTrue(json.loads((self.root / "agents/ace/data/props-board.json").read_text())["games"])
 
 
@@ -522,6 +527,12 @@ class TheMinutesModel(PropsCase):
             rows = [["AAA", opp, "S", "Star", "F", 30, pts], [opp, "AAA", f"x{opp}", "Other", "F", 30, 15]]
             games.append((day, rows))
         return self.store(games)
+
+    def test_the_live_bot_learns_only_from_games_before_today(self):
+        store = self.league(n_days=10)
+        last_day = max(g["date"] for g in store["games"].values())
+        state = self.p.model_state_before(store, last_day)
+        self.assertEqual(len(state["hist"]["S"]), 9, "not the day it judges")
 
     def test_the_replay_never_sees_the_game_it_forecasts(self):
         recs = []

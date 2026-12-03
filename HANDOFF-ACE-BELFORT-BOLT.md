@@ -200,6 +200,16 @@ luck, most of all on 1-game records (0.206 vs 0.397) - and 0.2013 against
 0.2053 for his plain hit rate in all games. The spread (`SPREAD_PRIOR_K`) was
 chosen on the season's first half and judged on the second.
 
+Since 2026-12-03 (option C) it bets on the model: `judge_model` replaces the
+old hit-rate `judge`; `model_state_before` builds the same state the replay
+learns from (`model_add_game`, one place) from this season's games before the
+day; the defence is the scale, no longer the bottom-10 cut-off. The pull to the
+price, the worth band, the shortest price and the caps are unchanged. A
+calibration correction was tried (logit, chosen on the first half) and left
+out: on the second half it moved Brier 0.2010 to 0.2009 and over-corrected the
+ends. On the 2026-12-03 slate it judged 378 lines, 81 inside the band; the
+shortest-price choice lands near the -400 cap (Davion Mitchell 10+ at -396).
+
 **Line Shopper (2026-11-11, owner, from WinnerOdds' True Odds Calculator):**
 `scripts/ace-shop.py`. Pinnacle's moneyline with its margin taken out five
 ways (equal margin, additive, Shin, odds ratio, log - the page's methods;

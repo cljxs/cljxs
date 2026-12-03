@@ -132,9 +132,9 @@ function draw() {
     ['Today', `<span class="v num">${s.today || 0}/${s.cap || 2}</span>`],
     [s.stop_from ? `Beat the close · since ${esc(s.stop_from.slice(5))}` : 'Beat the close', `<span class="v num">${has(s.avg_clv_pct) ? `${pp(s.avg_clv_pct)}%` : '—'}</span>`],
   ].map(([l, v]) => `<div><div class="l">${l}</div>${v}</div>`).join('');
-  $('rule').innerHTML = `The opponent must be bottom ${r.bottom} at defending the player's position (G, F or C, this
-    season's games). His hit rate against those defences this season - however many games that is - is pulled
-    ${Math.round((r.shrink || 0) * 100)}% toward the price, and at that chance the price must be worth
+  $('rule').innerHTML = `Each line's chance comes from the minutes model: his points a minute this season (recent games
+    count more) × his minutes over his last 5 games × how many points a minute the opponent gives up to his position
+    (G, F or C) against the league. That chance is pulled ${Math.round((r.shrink || 0) * 100)}% toward the price, and at it the price must be worth
     +${r.worth_min_pct}% to +${r.worth_max_pct}% (more is too good to be true - the market likely knows something); of the lines
     inside that band it bets the shortest price. Prices ${r.max_favourite} to +${r.max_longshot} only. At most ${r.cap} bets a day, ${money(r.stake)} each, from Ace's bankroll - kept out of his
     own record, his 4-bet cap and his stops. Props pause after ${money(-r.stop_usd)} settled on bets placed since ${esc(s.stop_from || '')}.`;
@@ -147,7 +147,8 @@ function draw() {
 }
 
 function rung(r) {
-  return `${r.line}+ at ${price(r.price)} · hit ${pc(r.hit_pct)} of ${r.games} · counted ${pc(r.p_used)} vs ${pc(r.market_pct)}${has(r.worth_pct) ? ` · worth ${pp(r.worth_pct)}%` : ` · edge ${pp(r.edge_pts)}`}`;
+  const chance = has(r.model_pct) ? `model ${pc(r.model_pct)}` : `hit ${pc(r.hit_pct)} of ${r.games}`;
+  return `${r.line}+ at ${price(r.price)} · ${chance} · counted ${pc(r.p_used)} vs ${pc(r.market_pct)}${has(r.worth_pct) ? ` · worth ${pp(r.worth_pct)}%` : ` · edge ${pp(r.edge_pts)}`}`;
 }
 
 function board(games) {
@@ -160,7 +161,7 @@ function board(games) {
       const clear = ps.filter(p => p.best), other = ps.filter(p => !p.best);
       return `<div class="card"><h3>${esc(g.match)} <span class="muted">${esc(when(g.starts_utc))}</span></h3>
         ${g.note ? `<div class="why">${esc(g.note)}</div>` : ''}
-        ${clear.map(p => `<div class="row"><div><b>${esc(p.name)}</b> <span class="muted">${esc(p.team)} ${esc(p.pos)} vs ${esc(p.opp)} (rank ${p.opp_rank})</span></div>
+        ${clear.map(p => `<div class="row"><div><b>${esc(p.name)}</b> <span class="muted">${esc(p.team)} ${esc(p.pos)} vs ${esc(p.opp)}${has(p.mu) ? ` · expects ${Number(p.mu).toFixed(1)} pts · defence ×${Number(p.def_factor).toFixed(2)}` : ` (rank ${p.opp_rank})`}</span></div>
           <div class="num">${esc(rung(p.best))}</div>
           <div>${bet.has(`${g.match}|${p.name}`) ? '<span class="tag bet">bet</span>' : '<span class="tag">clears</span>'}</div></div>`).join('')
           || '<div class="why">Nobody clears the bar in this game.</div>'}
