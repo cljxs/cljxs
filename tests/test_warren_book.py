@@ -277,6 +277,30 @@ class EachSeatHasItsOwnJob(Base):
         self.assertEqual(ask.roles, ["bull", "bear", "risk"] * 3)
 
 
+class AGivenFigureMayBeRounded(Base):
+    """Owner, 2026-12-02: "Why couldn't the bull state his case?" On LRCX his
+    answer was refused twice for numbers the panel 'was not given'. The rule
+    stands - no figure from outside - but a rounding of one it was given is
+    the same figure."""
+
+    GIVEN = "Price $153.27. 52-week high $199.43. Down 12.46% in a month. Revenue $18,436 million. 200-day average."
+
+    def test_a_rounded_given_figure_is_the_given_figure(self):
+        self.assertEqual(self.b._new_figures("At $153 it is well off the $199 high, down 12.5% in a month.", self.GIVEN), [])
+        self.assertEqual(self.b._new_figures("Revenue of 18436 million, below the 200-day average.", self.GIVEN), [])
+
+    def test_a_figure_from_outside_is_still_refused(self):
+        self.assertEqual(self.b._new_figures("A $438 target and a 90-day slide.", self.GIVEN), ["438", "90"])
+        self.assertEqual(self.b._new_figures("It trades at $160.", self.GIVEN), ["160"])      # near is not the same
+
+    def test_the_vote_reader_uses_it(self):
+        why = "At $153 it is 23% below the $199 high. Warren's checklist is green and the dip looks like market fear."
+        vote, problem = self.b.vote_or_why(json.dumps({"vote": "buy", "line": "buy", "why": why}), self.GIVEN, 3)
+        self.assertEqual(problem, '"why" uses 23, which nothing you were given holds - use only figures shown to you, or say it without a number')
+        vote, problem = self.b.vote_or_why(json.dumps({"vote": "buy", "line": "buy", "why": why.replace("23% ", "")}), self.GIVEN, 3)
+        self.assertEqual((vote["vote"], problem), ("buy", ""))
+
+
 class TheCrossExamination(Base):
     """The owner (2026-11-25): round 2 used to be three polite agreements.
     Now round 2 is one pointed question each, round 3 answers and votes."""

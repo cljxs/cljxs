@@ -1053,9 +1053,24 @@ def _json(text):
     return d if isinstance(d, dict) else None
 
 
+def _value(figure):
+    try:
+        return float(figure.replace(",", ""))
+    except ValueError:
+        return None
+
+
 def _new_figures(text, allowed):
-    """Figures in text that nothing the panel was given holds."""
-    return sorted(_numbers(text) - _numbers(allowed) - {str(i) for i in range(1, 6)})
+    """Figures in text that nothing the panel was given holds. A figure given
+    rounded - to a whole number or one decimal - or written with or without
+    its commas is the given figure, not a new one (owner, 2026-12-02: the
+    Bull's LRCX case was thrown out twice; the evidence shows prices to the
+    cent and a model writes "$153", not "$153.27")."""
+    given = _numbers(allowed)
+    near = set()
+    for v in filter(lambda v: v is not None, map(_value, given)):
+        near |= {v, float(round(v)), round(v, 1)}
+    return sorted(x for x in _numbers(text) - given - {str(i) for i in range(1, 6)} if _value(x) not in near)
 
 
 def _figures_why(field, extra):
