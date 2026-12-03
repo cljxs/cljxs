@@ -62,6 +62,7 @@ No model is woken. Standard library only.
 import argparse
 import importlib.util
 import json
+import math
 import os
 import random
 import re
@@ -742,6 +743,209 @@ def breakdown(settled, closes, clv_mod=None):
                        for title, parts in BREAKDOWN]}
 
 
+# ------------------------------------------------------------------ the minutes model (replay only, for now)
+#
+# Owner, 2026-12-03, step 1: instead of his record against the ten weakest
+# defences - one or two games, mostly - every game he has played this
+# season: his points per minute (recent games weigh more) x his minutes of
+# late x how many points a minute the opponent gives up to his position
+# against the league, as a scale rather than a cut-off. His game-to-game
+# spread turns that expected total into a chance for each line. It does not
+# bet: `replay-model` replays this season, game by game, using only what was
+# known before each game, and scores it against the current rule on the same
+# lines - the Brier score, as Peter's card does.
+
+HALF_LIFE_GAMES = 10           # a game this many games back counts half
+MINUTES_FROM_LAST = 5          # expected minutes: the average of his last games
+MODEL_MIN_GAMES = 3            # games played this season before a forecast
+DEF_SHRINK_GAMES = 5           # a defence's factor is pulled to 1 by this many games' worth
+SPREAD_PRIOR_K = 2.2           # spread: K x sqrt(expected points)...
+SPREAD_PRIOR_GAMES = 20        # ...weighted as this many games against his own
+                               # Chosen 2026-12-03 on the first half of the season's days and judged on
+                               # the second: at 1.4 / 8 it said 6% for what happened 11.6% and 85% for
+                               # 77% - too sure, which would make fake worth for the band.
+REPLAY_LINES = (5, 8, 10, 12, 15, 18, 20, 22, 25, 28, 30, 35, 40)
+REPLAY_DRAWS = 500
+
+
+def weighted_ppm(games):
+    """Points a minute over (minutes, points) games, oldest first, each game
+    weighing half as much HALF_LIFE_GAMES games further back."""
+    n = len(games)
+    w = [0.5 ** ((n - 1 - i) / HALF_LIFE_GAMES) for i in range(n)]
+    mins = sum(wi * m for wi, (m, _p) in zip(w, games))
+    return sum(wi * p for wi, (_m, p) in zip(w, games)) / mins if mins else None
+
+
+def expected_minutes(games):
+    last = [m for m, _p in games[-MINUTES_FROM_LAST:]]
+    return sum(last) / len(last) if last else None
+
+
+def defence_factor(allowed, league):
+    """allowed: (points, minutes, games) the defence gave up to the position
+    this season; league: points a minute to the position. Above 1 gives up
+    more than the league; pulled toward 1 while it has few games."""
+    pts, mins, n = allowed
+    if not mins or not league:
+        return 1.0
+    raw = (pts / mins) / league
+    return 1 + (raw - 1) * n / (n + DEF_SHRINK_GAMES)
+
+
+def model_forecast(games, allowed, league):
+    """(expected points, spread) for his next game, or None with fewer than
+    MODEL_MIN_GAMES played. games: his (minutes, points), oldest first."""
+    if len(games) < MODEL_MIN_GAMES:
+        return None
+    ppm, mins = weighted_ppm(games), expected_minutes(games)
+    if not ppm or not mins:
+        return None
+    mu = ppm * mins * defence_factor(allowed, league)
+    avg_min = sum(m for m, _p in games) / len(games)
+    resid = [p - ppm * avg_min for _m, p in games]
+    own = sum(r * r for r in resid) / len(resid)
+    prior = (SPREAD_PRIOR_K ** 2) * max(mu, 1.0)
+    sd = math.sqrt((len(resid) * own + SPREAD_PRIOR_GAMES * prior) / (len(resid) + SPREAD_PRIOR_GAMES))
+    return mu, max(sd, 1.0)
+
+
+def chance_over(mu, sd, line):
+    """P(points >= line), a normal around mu with half a point of continuity."""
+    z = (line - 0.5 - mu) / sd
+    return 0.5 * math.erfc(z / math.sqrt(2))
+
+
+def replay_model(store, draws=REPLAY_DRAWS, seed=LUCK_SEED, collect=None):
+    """Every player-game this season, scored three ways on the lines near his
+    average, each from what was known before that day:
+      new     - the minutes model
+      current - his hit rate against the bottom BOTTOM defences at his
+                position (the rule's own number, before the pull to the price)
+      simple  - his hit rate on that line in all his games this season
+    `current` exists only where the rule could bet: the opponent bottom
+    BOTTOM and at least one game against those defences."""
+    games = sorted(store.get("games", {}).items(), key=lambda kv: kv[1]["date"])
+    if not games:
+        return None
+    since = season_start(games[-1][1]["date"])
+    games = [(eid, g) for eid, g in games if g["date"] >= since]
+    hist, allowed, per_game, league = {}, {}, {}, {}
+    recs = []
+    by_day = {}
+    for eid, g in games:
+        by_day.setdefault(g["date"], []).append((eid, g))
+    for day in sorted(by_day):
+        lg = {pos: (v[0] / v[1] if v[1] else None) for pos, v in league.items()}
+        bottom = {}
+        for pos in POSITIONS:
+            avg = {t: sum(x) / len(x) for (t, p), x in per_game.items() if p == pos and x}
+            bottom[pos] = set(sorted(avg, key=lambda t: (-avg[t], t))[:BOTTOM])
+        for eid, g in by_day[day]:
+            for team, opp, aid, name, pos, minutes, pts in g["rows"]:
+                if minutes <= 0 or pos not in POSITIONS:
+                    continue
+                mine = hist.get(aid, [])
+                fc = model_forecast([(m, p) for _o, m, p in mine], allowed.get((opp, pos), (0, 0, 0)), lg.get(pos))
+                if not fc:
+                    continue
+                avg_pts = sum(p for _o, _m, p in mine) / len(mine)
+                vs_bottom = [p for o, _m, p in mine if o in bottom[pos]]
+                for line in REPLAY_LINES:
+                    if not 0.5 * avg_pts <= line <= 1.6 * avg_pts:
+                        continue
+                    hit = 1.0 if pts >= line else 0.0
+                    simple = (sum(1 for _o, _m, p in mine if p >= line) + 0.5) / (len(mine) + 1)
+                    cur = None
+                    if opp in bottom[pos] and vs_bottom:
+                        cur = sum(1 for p in vs_bottom if p >= line) / len(vs_bottom)
+                    recs.append({"game": eid, "aid": aid, "line": line, "mu": fc[0],
+                                 "new": chance_over(fc[0], fc[1], line), "current": cur,
+                                 "simple": simple, "hit": hit, "n_current": len(vs_bottom)})
+        for eid, g in by_day[day]:
+            for team, opp, aid, name, pos, minutes, pts in g["rows"]:
+                if minutes <= 0 or pos not in POSITIONS:
+                    continue
+                hist.setdefault(aid, []).append((opp, minutes, pts))
+                a = allowed.get((opp, pos), (0, 0, 0))
+                allowed[(opp, pos)] = (a[0] + pts, a[1] + minutes, a[2])
+                l = league.get(pos, (0, 0))
+                league[pos] = (l[0] + pts, l[1] + minutes)
+            seen = {}
+            for team, opp, aid, name, pos, minutes, pts in g["rows"]:
+                if minutes > 0 and pos in POSITIONS:
+                    seen[(opp, pos)] = seen.get((opp, pos), 0) + pts
+            for k, v in seen.items():
+                per_game.setdefault(k, []).append(v)
+                a = allowed[k]
+                allowed[k] = (a[0], a[1], a[2] + 1)
+    if collect is not None:
+        collect.extend(recs)
+    return replay_summary(recs, since, len(games), draws, seed)
+
+
+def _brier(rs, key):
+    return sum((r[key] - r["hit"]) ** 2 for r in rs) / len(rs) if rs else None
+
+
+def replay_summary(recs, since, n_games, draws=REPLAY_DRAWS, seed=LUCK_SEED):
+    both = [r for r in recs if r["current"] is not None]
+    out = {"since": since, "games": n_games, "lines": len(recs), "rule_lines": len(both),
+           "brier": {k: _brier(recs, k) for k in ("new", "simple")},
+           "rule_brier": {k: _brier(both, k) for k in ("new", "current", "simple")}, "by_games": [], "calibration": []}
+    # The luck range of new minus current, games re-drawn whole.
+    per = {}
+    for r in both:
+        g = per.setdefault(r["game"], [0, 0.0, 0.0])
+        g[0] += 1
+        g[1] += (r["new"] - r["hit"]) ** 2
+        g[2] += (r["current"] - r["hit"]) ** 2
+    gl = list(per.values())
+    if gl:
+        rng = random.Random(seed)
+        diffs = []
+        for _ in range(draws):
+            pick = [gl[rng.randrange(len(gl))] for _ in gl]
+            n = sum(x[0] for x in pick)
+            diffs.append((sum(x[1] for x in pick) - sum(x[2] for x in pick)) / n)
+        diffs.sort()
+        out["new_minus_current"] = [round(diffs[int(0.025 * (draws - 1))], 4), round(diffs[int(0.975 * (draws - 1))], 4)]
+    for label, f in (("1 game", lambda n: n == 1), ("2 games", lambda n: n == 2), ("3 or more", lambda n: n >= 3)):
+        rs = [r for r in both if f(r["n_current"])]
+        out["by_games"].append({"label": label, "lines": len(rs), "new": _brier(rs, "new"), "current": _brier(rs, "current")})
+    for lo in range(0, 100, 10):
+        rs = [r for r in recs if lo <= r["new"] * 100 < lo + 10 or (lo == 90 and r["new"] * 100 >= 100)]
+        if rs:
+            out["calibration"].append({"from": lo, "lines": len(rs), "said": round(100 * sum(r["new"] for r in rs) / len(rs), 1),
+                                       "happened": round(100 * sum(r["hit"] for r in rs) / len(rs), 1)})
+    return out
+
+
+def replay_lines(r):
+    if not r:
+        return ["no box scores in the store - run: ace-props.py boxscores"]
+    f = lambda v: "-" if v is None else f"{v:.4f}"
+    rb, b = r["rule_brier"], r["brier"]
+    out = [f"Replay since {r['since']}: {r['games']} games, {r['lines']} player-lines; Brier score, lower is better.",
+           "",
+           f"Where the current rule could bet ({r['rule_lines']} lines: opponent bottom {BOTTOM}, 1+ game against those defences):",
+           f"  current rule (hit rate vs the bottom {BOTTOM})  {f(rb['current'])}",
+           f"  minutes model                             {f(rb['new'])}",
+           f"  simple (his hit rate, all games)           {f(rb['simple'])}"]
+    if r.get("new_minus_current"):
+        lo, hi = r["new_minus_current"]
+        verdict = ("the model is better, by more than luck" if hi < 0 else
+                   "the current rule is better, by more than luck" if lo > 0 else "not distinguishable from luck")
+        out.append(f"  model minus current: {lo:+.4f} to {hi:+.4f} (luck range) - {verdict}")
+    out += ["", "  by games behind the current rule's hit rate:"]
+    out += [f"    {x['label']:<10}{x['lines']:>6} lines   current {f(x['current'])}   model {f(x['new'])}" for x in r["by_games"]]
+    out += ["", f"Every line ({r['lines']}): model {f(b['new'])}, simple {f(b['simple'])}",
+            "", "  Model calibration - when it says this, how often it happened:"]
+    out += [f"    {c['from']:>2}-{c['from'] + 9:<3}%  said {c['said']:5.1f}%  happened {c['happened']:5.1f}%  ({c['lines']} lines)"
+            for c in r["calibration"]]
+    return out
+
+
 def board_json(now=None):
     """Everything the page shows, worked out here."""
     b = book()
@@ -819,6 +1023,7 @@ def main(argv=None):
     j = sub.add_parser("board")
     j.add_argument("--json", action="store_true")
     sub.add_parser("show")
+    sub.add_parser("replay-model", help="replay the minutes model against the current rule (step 1, no bets)")
     a = ap.parse_args(argv)
     if a.cmd == "run":
         print("\n".join(run(a.part, a.dry)))
@@ -833,6 +1038,8 @@ def main(argv=None):
         print(f"{added} game(s) added; {len(store['games'])} stored")
     elif a.cmd == "board":
         print(json.dumps(board_json()))
+    elif a.cmd == "replay-model":
+        print("\n".join(replay_lines(replay_model(_read(STORE, {"games": {}})))))
     else:
         print("\n".join(show_lines()))
     return 0

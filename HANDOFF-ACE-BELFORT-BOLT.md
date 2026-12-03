@@ -189,6 +189,17 @@ players the likeliest first. Replay on the 37 bets since 2026-11-03: 34 were
 "worth" over +19% by its own numbers. `STOP_FROM` moved to 2026-12-04, so
 the stop, the "since" tiles and the What's-winning box count the new rule only.
 
+The minutes model (owner, 2026-12-03, step 1 - replay only, it does not bet):
+`ace-props.py replay-model`. Expected points = his points a minute this season
+(recent games weigh more) x his last 5 games' minutes x the opponent's points a
+minute allowed to his position against the league (a scale, pulled to 1 while
+the defence has few games); a normal spread turns that into each line's chance.
+On this season's 322 games (replayed here from ESPN): Brier 0.2016 against
+0.2599 for the current rule on the lines it could bet - better by more than
+luck, most of all on 1-game records (0.206 vs 0.397) - and 0.2013 against
+0.2053 for his plain hit rate in all games. The spread (`SPREAD_PRIOR_K`) was
+chosen on the season's first half and judged on the second.
+
 **Line Shopper (2026-11-11, owner, from WinnerOdds' True Odds Calculator):**
 `scripts/ace-shop.py`. Pinnacle's moneyline with its margin taken out five
 ways (equal margin, additive, Shin, odds ratio, log - the page's methods;

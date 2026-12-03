@@ -486,6 +486,60 @@ class WhatIsWinning(PropsCase):
             self.assertIn(bit, page)
 
 
+class TheMinutesModel(PropsCase):
+    """Owner, 2026-12-03, step 1: every game he played this season, not his
+    one or two against the weakest defences - points a minute (recent games
+    weigh more) x his minutes of late x the opponent's points a minute
+    allowed to his position against the league. Replayed against the
+    current rule before it bets anything."""
+
+    def test_recent_games_weigh_more(self):
+        old_then_hot = [(30, 15)] * 10 + [(30, 30)] * 10        # 0.5 a minute, then 1.0
+        self.assertGreater(self.p.weighted_ppm(old_then_hot), 0.75)
+        self.assertEqual(self.p.expected_minutes([(10, 5)] * 10 + [(36, 20)] * 5), 36)
+
+    def test_a_defence_is_a_scale_pulled_to_one_while_it_has_few_games(self):
+        self.assertEqual(self.p.defence_factor((0, 0, 0), 0.5), 1.0)
+        one = self.p.defence_factor((60, 100, 1), 0.5)               # 0.6 a minute vs 0.5: 1.2 raw
+        many = self.p.defence_factor((600, 1000, 30), 0.5)
+        self.assertLess(one, many)
+        self.assertAlmostEqual(many, 1 + 0.2 * 30 / 35)
+
+    def test_the_chance_of_a_line(self):
+        self.assertAlmostEqual(self.p.chance_over(20, 5, 20), 0.5398, places=3, msg="20+ includes 20")
+        self.assertLess(self.p.chance_over(20, 5, 30), 0.05)
+        self.assertIsNone(self.p.model_forecast([(30, 20)] * 2, (0, 0, 0), 0.5), "three games at least")
+
+    def league(self, n_days=30, star_last=None):
+        """A league of ten teams; player S on AAA scores 20 in 30 minutes,
+        every night, against anyone."""
+        games, d0 = [], datetime(2026, 10, 25)
+        teams = ["AAA", "BBB", "CCC", "DDD", "EEE", "FFF", "GGG", "HHH", "III", "JJJ"]
+        for i in range(n_days):
+            day = (d0 + timedelta(days=i)).strftime("%Y-%m-%d")
+            opp = teams[1 + i % 9]
+            pts = star_last if (star_last is not None and i == n_days - 1) else 20
+            rows = [["AAA", opp, "S", "Star", "F", 30, pts], [opp, "AAA", f"x{opp}", "Other", "F", 30, 15]]
+            games.append((day, rows))
+        return self.store(games)
+
+    def test_the_replay_never_sees_the_game_it_forecasts(self):
+        recs = []
+        self.p.replay_model(self.league(star_last=200), draws=50, collect=recs)
+        last = [r for r in recs if r["aid"] == "S" and r["game"] == "g29"]      # the 200-point night
+        self.assertTrue(last)
+        last = last[0]
+        self.assertLess(last["mu"], 25, "his 200-point night is not in its own forecast")
+        self.assertEqual(last["hit"], 1.0)
+
+    def test_a_steady_scorer_is_read_better_than_by_a_few_games(self):
+        r = self.p.replay_model(self.league(), draws=50)
+        self.assertGreater(r["lines"], 0)
+        self.assertLess(r["brier"]["new"], 0.1, "20 every night is easy to forecast")
+        self.assertTrue(any(c["happened"] for c in r["calibration"]))
+        self.assertIn("Replay since", self.p.replay_lines(r)[0])
+
+
 class WhereItShowsAndWhenItRuns(unittest.TestCase):
 
     def test_a_page_in_aces_house(self):
